@@ -1,9 +1,9 @@
 {
   "expo": {
-    "name": "lamination@Shell",
-    "slug": "lamination@Shell",
+    "name": "lamination_new@Shell",
+    "slug": "laminationATShell",
     "version": "1.0.0",
-    "orientation": "portrait",
+    "orientation": "landscape",
     "icon": "./assets/images/icon.png",
     "scheme": "laminationshell",
     "userInterfaceStyle": "automatic",
@@ -19,7 +19,8 @@
         "monochromeImage": "./assets/images/android-icon-monochrome.png"
       },
       "edgeToEdgeEnabled": true,
-      "predictiveBackGestureEnabled": false
+      "predictiveBackGestureEnabled": false,
+      "package": "com.aggarwal.siddharth1.laminationATShell"
     },
     "web": {
       "output": "static",
@@ -43,6 +44,12 @@
     "experiments": {
       "typedRoutes": true,
       "reactCompiler": true
+    },
+    "extra": {
+      "router": {},
+      "eas": {
+        "projectId": "85776a46-06e2-4af2-a6f5-a92ccfd08a4c"
+      }
     }
   }
 }
