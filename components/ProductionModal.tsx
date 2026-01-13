@@ -101,15 +101,19 @@ export default function ProductionModal({
       visible={visible}
       transparent
       animationType="slide"
-      statusBarTranslucent // Improves layout consistency on Android
+      onRequestClose={onClose}
     >
-      <View style={styles.modalOverlay}>
-        <KeyboardAvoidingView
-          behavior={Platform.OS === "ios" ? "padding" : "height"}
-          style={styles.keyboardView}
-          keyboardVerticalOffset={Platform.OS === "ios" ? 0 : 20}
-        >
-          <View style={styles.modalContent}>
+      <KeyboardAvoidingView
+        behavior={Platform.OS === "ios" ? "padding" : undefined}
+        style={styles.modalOverlay}
+        keyboardVerticalOffset={0}
+      >
+        <TouchableOpacity
+          style={styles.modalBackdrop}
+          activeOpacity={1}
+          onPress={onClose}
+        />
+        <View style={styles.modalContent}>
             {/* Header - Fixed */}
             <View style={styles.modalHeader}>
               <View>
@@ -289,9 +293,8 @@ export default function ProductionModal({
                 </View>
               </View>
             </ScrollView>
-          </View>
-        </KeyboardAvoidingView>
-      </View>
+        </View>
+      </KeyboardAvoidingView>
     </Modal>
   );
 }
@@ -299,69 +302,73 @@ export default function ProductionModal({
 const styles = StyleSheet.create({
   modalOverlay: {
     flex: 1,
-    backgroundColor: "rgba(15, 23, 42, 0.6)",
     justifyContent: "flex-end",
   },
-  keyboardView: {
-    width: "100%",
-    justifyContent: "flex-end",
+  modalBackdrop: {
+    ...StyleSheet.absoluteFillObject,
+    backgroundColor: "rgba(15, 23, 42, 0.6)",
   },
   modalContent: {
     backgroundColor: "#fff",
-    borderTopLeftRadius: 32,
-    borderTopRightRadius: 32,
-    padding: 24,
-    paddingTop: 16,
-    maxHeight: "90%", // Prevent modal from covering full screen
+    borderTopLeftRadius: 28,
+    borderTopRightRadius: 28,
+    padding: 20,
+    paddingTop: 12,
+    maxHeight: "85%",
+    elevation: 10,
+    shadowColor: "#000",
+    shadowOffset: { width: 0, height: -4 },
+    shadowOpacity: 0.15,
+    shadowRadius: 12,
   },
   modalHeader: {
     flexDirection: "row",
     justifyContent: "space-between",
     alignItems: "center",
-    marginBottom: 16,
+    marginBottom: 12,
   },
   closeBtn: {
-    padding: 8,
+    padding: 6,
     backgroundColor: "#F1F5F9",
-    borderRadius: 12,
+    borderRadius: 10,
   },
   modalTitle: {
-    fontSize: 20,
+    fontSize: 18,
     fontWeight: "800",
     color: "#0F172A",
-    letterSpacing: -0.5,
+    letterSpacing: -0.3,
   },
   modalSubtitle: {
-    fontSize: 13,
+    fontSize: 12,
     color: "#64748B",
-    marginTop: 2,
+    marginTop: 1,
     fontWeight: "500",
   },
   scrollBody: {
-    paddingBottom: 24,
+    paddingBottom: 16,
   },
   contextCard: {
     flexDirection: "row",
     backgroundColor: "#F8FAFC",
-    borderRadius: 16,
-    padding: 12,
+    borderRadius: 14,
+    padding: 10,
     alignItems: "center",
-    marginBottom: 20,
+    marginBottom: 16,
     borderWidth: 1,
     borderColor: "#E2E8F0",
   },
   contextIcon: {
-    width: 40,
-    height: 40,
-    borderRadius: 10,
+    width: 36,
+    height: 36,
+    borderRadius: 8,
     backgroundColor: "#DBEAFE",
     justifyContent: "center",
     alignItems: "center",
-    marginRight: 12,
+    marginRight: 10,
   },
   contextInfo: { flex: 1 },
-  contextTitle: { fontSize: 15, fontWeight: "700", color: "#1E293B" },
-  contextSpecs: { fontSize: 11, color: "#64748B", marginTop: 2 },
+  contextTitle: { fontSize: 14, fontWeight: "700", color: "#1E293B" },
+  contextSpecs: { fontSize: 10, color: "#64748B", marginTop: 1 },
   gradeBadge: {
     backgroundColor: "#0F172A",
     paddingHorizontal: 8,
@@ -370,20 +377,20 @@ const styles = StyleSheet.create({
   },
   gradeText: { color: "#fff", fontSize: 12, fontWeight: "800" },
 
-  formSection: { gap: 20 },
+  formSection: { gap: 16 },
   section: {},
   sectionLabel: {
-    fontSize: 10,
+    fontSize: 9,
     fontWeight: "800",
     color: "#94A3B8",
-    marginBottom: 12,
-    letterSpacing: 1,
+    marginBottom: 10,
+    letterSpacing: 0.8,
   },
-  pressGrid: { flexDirection: "row", gap: 12 },
+  pressGrid: { flexDirection: "row", gap: 10 },
   pressBtn: {
     flex: 1,
-    height: 60,
-    borderRadius: 16,
+    height: 54,
+    borderRadius: 14,
     borderWidth: 1.5,
     borderColor: "#E2E8F0",
     justifyContent: "center",
@@ -397,11 +404,11 @@ const styles = StyleSheet.create({
   pressText: { fontSize: 15, fontWeight: "800", color: "#64748B" },
   pressTextActive: { color: "#fff" },
 
-  inputRow: { flexDirection: "row", gap: 16 },
+  inputRow: { flexDirection: "row", gap: 12 },
   inputBox: {
     flex: 1,
-    borderRadius: 20,
-    padding: 16,
+    borderRadius: 16,
+    padding: 14,
     borderWidth: 1.5,
   },
   inputBoxSuccess: {
@@ -432,11 +439,11 @@ const styles = StyleSheet.create({
     textAlign: "center",
   },
 
-  actionRow: { flexDirection: "row", alignItems: "center", marginTop: 10 },
+  actionRow: { flexDirection: "row", alignItems: "center", marginTop: 8 },
   saveBtn: {
-    height: 60,
+    height: 54,
     backgroundColor: "#0F172A",
-    borderRadius: 18,
+    borderRadius: 16,
     flexDirection: "row",
     justifyContent: "center",
     alignItems: "center",
@@ -445,12 +452,12 @@ const styles = StyleSheet.create({
   saveBtnDisabled: {
     backgroundColor: "#E2E8F0",
   },
-  saveBtnText: { color: "#fff", fontSize: 16, fontWeight: "700" },
+  saveBtnText: { color: "#fff", fontSize: 15, fontWeight: "700" },
   deleteBtn: {
-    width: 60,
-    height: 60,
+    width: 54,
+    height: 54,
     backgroundColor: "#FEF2F2",
-    borderRadius: 18,
+    borderRadius: 16,
     justifyContent: "center",
     alignItems: "center",
     borderWidth: 1.5,
