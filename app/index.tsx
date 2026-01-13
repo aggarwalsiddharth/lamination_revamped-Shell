@@ -4,6 +4,8 @@ import { useFocusEffect, useRouter } from "expo-router";
 import React, { useCallback, useMemo, useState } from "react";
 import {
   ActivityIndicator,
+  Alert,
+  Modal,
   RefreshControl,
   SafeAreaView,
   ScrollView,
@@ -25,16 +27,24 @@ type ProductionItem = {
   finish: string;
   grade: string;
   paper1_code: string;
+  paper1_name: string;
   paper2_code: string;
+  paper2_name: string;
   quantity: number;
   produced: number;
   pending: number;
+  paper1_allocated_stock: number;
+  paper1_free_stock: number;
+  paper2_allocated_stock: number;
+  paper2_free_stock: number;
 };
 
 type OrderGroup = {
   pi_number: string;
   party_name: string;
   items: ProductionItem[];
+  total_quantity: number;
+  total_produced: number;
   total_pending: number;
   bagasse_pending: number;
   non_bagasse_pending: number;
@@ -67,6 +77,8 @@ export default function DashboardScreen() {
     fullDate: "",
   });
   const [search, setSearch] = useState("");
+  const [selectedItem, setSelectedItem] = useState<ProductionItem | null>(null);
+  const [productionModalVisible, setProductionModalVisible] = useState(false);
 
   const getShiftDetails = async () => {
     const now = new Date();
@@ -145,8 +157,8 @@ export default function DashboardScreen() {
 
       const piNumbers = piData?.map((p) => p.pi_number) || [];
 
-      // Fetch items and production logs in parallel
-      const [itemsRes, logsRes, shiftLogsRes] = await Promise.all([
+      // Fetch items, production logs, and paper stock in parallel
+      const [itemsRes, logsRes, shiftLogsRes, paperStockRes] = await Promise.all([
         supabase
           .from("pi_items")
           .select("*")
@@ -160,11 +172,15 @@ export default function DashboardScreen() {
           .select("total, press_number")
           .eq("production_date", fullDate)
           .eq("shift", shift),
+        supabase
+          .from("det_paper_stock_duplicate")
+          .select("*"),
       ]);
 
       const items = itemsRes.data || [];
       const logs = logsRes.data || [];
       const shiftLogs = shiftLogsRes.data || [];
+      const paperStock = paperStockRes.data || [];
 
       // Calculate shift stats
       if (shiftLogs) {
@@ -207,6 +223,10 @@ export default function DashboardScreen() {
 
         const pending = Math.max(0, item.quantity - produced);
 
+        // Get paper stock information
+        const paper1Stock = paperStock.find((p) => p.paper_code === item.paper1_code);
+        const paper2Stock = paperStock.find((p) => p.paper_code === item.paper2_code);
+
         // Only include items with pending quantity
         if (pending > 0) {
           const productionItem: ProductionItem = {
@@ -219,10 +239,16 @@ export default function DashboardScreen() {
             finish: item.finish,
             grade: item.grade,
             paper1_code: item.paper1_code,
+            paper1_name: paper1Stock?.paper_name || item.paper1_code,
             paper2_code: item.paper2_code,
+            paper2_name: paper2Stock?.paper_name || item.paper2_code,
             quantity: item.quantity,
             produced: produced,
             pending: pending,
+            paper1_allocated_stock: paper1Stock?.ac_room_stock || 0,
+            paper1_free_stock: paper1Stock?.paper_stock || 0,
+            paper2_allocated_stock: paper2Stock?.ac_room_stock || 0,
+            paper2_free_stock: paper2Stock?.paper_stock || 0,
           };
 
           if (!orderMap.has(item.pi_number)) {
@@ -230,6 +256,8 @@ export default function DashboardScreen() {
               pi_number: item.pi_number,
               party_name: partyName,
               items: [],
+              total_quantity: 0,
+              total_produced: 0,
               total_pending: 0,
               bagasse_pending: 0,
               non_bagasse_pending: 0,
@@ -238,6 +266,8 @@ export default function DashboardScreen() {
 
           const order = orderMap.get(item.pi_number)!;
           order.items.push(productionItem);
+          order.total_quantity += item.quantity;
+          order.total_produced += produced;
           order.total_pending += pending;
 
           if (item.board_category === "BAGASSE") {
@@ -327,8 +357,15 @@ export default function DashboardScreen() {
       .filter((g) => g !== null) as OrderGroup[];
   }, [search, orderGroups]);
 
-  const handleItemPress = (piNumber: string) => {
-    const safePiNumber = encodeURIComponent(piNumber);
+  const handleItemPress = (item: ProductionItem) => {
+    setSelectedItem(item);
+    setProductionModalVisible(true);
+  };
+
+  const handleStartProduction = () => {
+    if (!selectedItem) return;
+    setProductionModalVisible(false);
+    const safePiNumber = encodeURIComponent(selectedItem.pi_number);
     router.push(`/production/${safePiNumber}`);
   };
 
@@ -483,12 +520,24 @@ export default function DashboardScreen() {
               </Text>
             </View>
           ) : (
-            filteredOrderGroups.map((order) => (
+            filteredOrderGroups.map((order) => {
+              const progress = order.total_quantity > 0
+                ? (order.total_produced / order.total_quantity) * 100
+                : 0;
+
+              return (
               <View key={order.pi_number} style={styles.orderCard}>
                 {/* Order Header */}
                 <View style={styles.orderHeader}>
                   <View style={styles.orderInfo}>
-                    <Text style={styles.orderNumber}>{order.pi_number}</Text>
+                    <View style={styles.orderHeaderRow}>
+                      <Text style={styles.orderNumber}>{order.pi_number}</Text>
+                      <View style={styles.progressBadge}>
+                        <Text style={styles.progressBadgeText}>
+                          {Math.round(progress)}%
+                        </Text>
+                      </View>
+                    </View>
                     <Text style={styles.orderParty} numberOfLines={1}>
                       {order.party_name}
                     </Text>
@@ -496,9 +545,9 @@ export default function DashboardScreen() {
                   <View style={styles.orderStats}>
                     <View style={styles.orderStatItem}>
                       <Text style={styles.orderStatValue}>
-                        {order.total_pending.toLocaleString()}
+                        {order.total_produced.toLocaleString()} / {order.total_quantity.toLocaleString()}
                       </Text>
-                      <Text style={styles.orderStatLabel}>pending</Text>
+                      <Text style={styles.orderStatLabel}>done / total</Text>
                     </View>
                   </View>
                 </View>
@@ -509,85 +558,176 @@ export default function DashboardScreen() {
                   showsHorizontalScrollIndicator={false}
                   contentContainerStyle={styles.itemsList}
                 >
-                  {order.items.map((item) => (
-                    <TouchableOpacity
-                      key={item.id}
-                      style={styles.itemCard}
-                      onPress={() => handleItemPress(item.pi_number)}
-                      activeOpacity={0.7}
-                    >
-                      {/* Category Badge */}
-                      <View
-                        style={[
-                          styles.categoryBadge,
-                          item.board_category === "BAGASSE" &&
-                            styles.categoryBadgeBagasse,
-                        ]}
-                      >
-                        <Text style={styles.categoryText}>
-                          {item.board_category}
+                  {order.items.map((item) => {
+                    const mainPaperName = item.paper1_code === item.paper2_code
+                      ? item.paper1_name
+                      : `${item.paper1_name} / ${item.paper2_name}`;
+
+                    return (
+                    <View key={item.id} style={styles.itemCard}>
+                      {/* Paper Name Header with Category Badge */}
+                      <View style={styles.itemHeader}>
+                        <Text style={styles.paperHeading} numberOfLines={1}>
+                          {mainPaperName}
                         </Text>
+                        <View
+                          style={[
+                            styles.categoryBadgeSmall,
+                            item.board_category === "BAGASSE" &&
+                              styles.categoryBadgeBagasseSmall,
+                          ]}
+                        >
+                          <Text style={styles.categoryTextSmall}>
+                            {item.board_category}
+                          </Text>
+                        </View>
                       </View>
 
-                      {/* Finish Badge */}
-                      <View style={styles.finishBadge}>
-                        <Text style={styles.finishText}>
-                          {item.finish.toUpperCase()}
+                      {/* Paper Codes with Finish */}
+                      <View style={styles.itemSubHeader}>
+                        <Text style={styles.paperCodes}>
+                          {item.paper1_code}
+                          {item.paper1_code !== item.paper2_code &&
+                            ` / ${item.paper2_code}`}
                         </Text>
+                        <View style={styles.finishBadgeSmall}>
+                          <Text style={styles.finishTextSmall}>
+                            {item.finish.toUpperCase()}
+                          </Text>
+                        </View>
                       </View>
 
                       {/* Specs */}
                       <View style={styles.itemSpecs}>
                         <Text style={styles.specText}>
-                          {item.thickness}mm • {item.size}
-                        </Text>
-                        <Text style={styles.gradeText}>Grade: {item.grade}</Text>
-                      </View>
-
-                      {/* Papers */}
-                      <View style={styles.paperInfo}>
-                        <Ionicons name="document" size={10} color="#64748B" />
-                        <Text style={styles.paperText} numberOfLines={1}>
-                          {item.paper1_code}
-                          {item.paper1_code !== item.paper2_code &&
-                            ` / ${item.paper2_code}`}
+                          {item.thickness}mm • {item.size} • {item.grade}
                         </Text>
                       </View>
 
-                      {/* Pending Quantity */}
-                      <View style={styles.itemFooter}>
-                        <View style={styles.quantityRow}>
-                          <Text style={styles.quantityLabel}>Pending:</Text>
-                          <Text style={styles.quantityValue}>
-                            {item.pending.toLocaleString()}
+                      {/* Stock Information */}
+                      <View style={styles.stockSection}>
+                        <View style={styles.stockRow}>
+                          <Text style={styles.stockLabel}>AC Stock:</Text>
+                          <Text style={styles.stockValue}>
+                            {item.paper1_allocated_stock.toLocaleString()}
+                            {item.paper1_code !== item.paper2_code &&
+                              ` / ${item.paper2_allocated_stock.toLocaleString()}`}
                           </Text>
                         </View>
-                        {item.produced > 0 && (
-                          <View style={styles.producedRow}>
-                            <Text style={styles.producedLabel}>Done:</Text>
-                            <Text style={styles.producedValue}>
-                              {item.produced.toLocaleString()}
-                            </Text>
-                          </View>
-                        )}
+                        <View style={styles.stockRow}>
+                          <Text style={styles.stockLabel}>Free:</Text>
+                          <Text style={styles.stockValue}>
+                            {item.paper1_free_stock.toLocaleString()}
+                            {item.paper1_code !== item.paper2_code &&
+                              ` / ${item.paper2_free_stock.toLocaleString()}`}
+                          </Text>
+                        </View>
                       </View>
 
-                      {/* Selection Indicator */}
-                      <View style={styles.selectIndicator}>
+                      {/* Production Quantity */}
+                      <View style={styles.itemFooter}>
+                        <View style={styles.quantityRow}>
+                          <Text style={styles.quantityLabel}>Production:</Text>
+                          <Text style={styles.quantityValue}>
+                            {item.produced.toLocaleString()} / {item.quantity.toLocaleString()}
+                          </Text>
+                        </View>
+                      </View>
+
+                      {/* Add Button - Fixed positioning */}
+                      <TouchableOpacity
+                        style={styles.addButton}
+                        onPress={() => handleItemPress(item)}
+                        activeOpacity={0.7}
+                      >
                         <Ionicons
                           name="add-circle"
-                          size={20}
+                          size={28}
                           color="#3B82F6"
                         />
-                      </View>
-                    </TouchableOpacity>
-                  ))}
+                      </TouchableOpacity>
+                    </View>
+                    );
+                  })}
                 </ScrollView>
               </View>
-            ))
+              );
+            })
           )}
         </View>
       </ScrollView>
+
+      {/* Production Modal */}
+      <Modal
+        visible={productionModalVisible}
+        transparent
+        animationType="fade"
+        onRequestClose={() => setProductionModalVisible(false)}
+      >
+        <View style={styles.modalOverlay}>
+          <View style={styles.modalContent}>
+            <View style={styles.modalHeader}>
+              <View style={styles.modalIcon}>
+                <Ionicons name="cube-outline" size={32} color="#3B82F6" />
+              </View>
+              <TouchableOpacity
+                style={styles.modalCloseButton}
+                onPress={() => setProductionModalVisible(false)}
+              >
+                <Ionicons name="close" size={24} color="#64748B" />
+              </TouchableOpacity>
+            </View>
+
+            {selectedItem && (
+              <>
+                <Text style={styles.modalTitle}>Start Production?</Text>
+
+                <View style={styles.modalDetails}>
+                  <View style={styles.modalDetailRow}>
+                    <Text style={styles.modalDetailLabel}>Order:</Text>
+                    <Text style={styles.modalDetailValue}>{selectedItem.pi_number}</Text>
+                  </View>
+                  <View style={styles.modalDetailRow}>
+                    <Text style={styles.modalDetailLabel}>Paper:</Text>
+                    <Text style={styles.modalDetailValue}>
+                      {selectedItem.paper1_name}
+                      {selectedItem.paper1_code !== selectedItem.paper2_code &&
+                        ` / ${selectedItem.paper2_name}`}
+                    </Text>
+                  </View>
+                  <View style={styles.modalDetailRow}>
+                    <Text style={styles.modalDetailLabel}>Specs:</Text>
+                    <Text style={styles.modalDetailValue}>
+                      {selectedItem.board_category} • {selectedItem.thickness}mm • {selectedItem.size}
+                    </Text>
+                  </View>
+                  <View style={styles.modalDetailRow}>
+                    <Text style={styles.modalDetailLabel}>Pending:</Text>
+                    <Text style={styles.modalDetailValue}>
+                      {selectedItem.pending.toLocaleString()} boards
+                    </Text>
+                  </View>
+                </View>
+
+                <View style={styles.modalActions}>
+                  <TouchableOpacity
+                    style={styles.modalCancelButton}
+                    onPress={() => setProductionModalVisible(false)}
+                  >
+                    <Text style={styles.modalCancelText}>Cancel</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    style={styles.modalConfirmButton}
+                    onPress={handleStartProduction}
+                  >
+                    <Text style={styles.modalConfirmText}>Start Production</Text>
+                  </TouchableOpacity>
+                </View>
+              </>
+            )}
+          </View>
+        </View>
+      </Modal>
 
       {/* Menu Button */}
       <TouchableOpacity
@@ -803,10 +943,27 @@ const styles = StyleSheet.create({
   orderInfo: {
     flex: 1,
   },
+  orderHeaderRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    marginBottom: 2,
+  },
   orderNumber: {
     fontSize: 15,
     fontWeight: "800",
     color: "#0F172A",
+  },
+  progressBadge: {
+    backgroundColor: "#DBEAFE",
+    paddingHorizontal: 8,
+    paddingVertical: 2,
+    borderRadius: 6,
+  },
+  progressBadgeText: {
+    fontSize: 10,
+    fontWeight: "800",
+    color: "#1E40AF",
   },
   orderParty: {
     fontSize: 11,
@@ -844,73 +1001,98 @@ const styles = StyleSheet.create({
     gap: 10,
   },
   itemCard: {
-    width: 160,
+    width: 200,
     backgroundColor: "#F8FAFC",
     borderRadius: 12,
-    padding: 10,
+    padding: 12,
+    paddingBottom: 48,
     borderWidth: 1.5,
     borderColor: "#E2E8F0",
+    position: "relative",
   },
-  categoryBadge: {
+  itemHeader: {
+    flexDirection: "row",
+    alignItems: "flex-start",
+    gap: 6,
+    marginBottom: 8,
+  },
+  paperHeading: {
+    fontSize: 13,
+    fontWeight: "800",
+    color: "#0F172A",
+    flex: 1,
+    lineHeight: 16,
+  },
+  categoryBadgeSmall: {
     backgroundColor: "#3B82F6",
-    paddingHorizontal: 8,
-    paddingVertical: 3,
-    borderRadius: 6,
-    alignSelf: "flex-start",
-    marginBottom: 6,
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    borderRadius: 4,
   },
-  categoryBadgeBagasse: {
+  categoryBadgeBagasseSmall: {
     backgroundColor: "#10B981",
   },
-  categoryText: {
-    fontSize: 9,
+  categoryTextSmall: {
+    fontSize: 8,
     fontWeight: "800",
     color: "#fff",
   },
-  finishBadge: {
+  itemSubHeader: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    marginBottom: 8,
+  },
+  paperCodes: {
+    fontSize: 10,
+    fontWeight: "700",
+    color: "#3B82F6",
+  },
+  finishBadgeSmall: {
     backgroundColor: "#F1F5F9",
     paddingHorizontal: 6,
     paddingVertical: 2,
     borderRadius: 4,
-    alignSelf: "flex-start",
-    marginBottom: 8,
   },
-  finishText: {
+  finishTextSmall: {
     fontSize: 8,
     fontWeight: "800",
     color: "#64748B",
   },
   itemSpecs: {
-    marginBottom: 6,
-  },
-  specText: {
-    fontSize: 11,
-    fontWeight: "700",
-    color: "#0F172A",
-    marginBottom: 2,
-  },
-  gradeText: {
-    fontSize: 10,
-    color: "#64748B",
-    fontWeight: "500",
-  },
-  paperInfo: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 4,
     marginBottom: 10,
   },
-  paperText: {
+  specText: {
+    fontSize: 10,
+    fontWeight: "600",
+    color: "#64748B",
+  },
+  stockSection: {
+    backgroundColor: "#fff",
+    borderRadius: 8,
+    padding: 8,
+    marginBottom: 10,
+    gap: 4,
+  },
+  stockRow: {
+    flexDirection: "row",
+    justifyContent: "space-between",
+    alignItems: "center",
+  },
+  stockLabel: {
     fontSize: 9,
+    fontWeight: "600",
+    color: "#94A3B8",
+  },
+  stockValue: {
+    fontSize: 10,
     fontWeight: "700",
-    color: "#3B82F6",
-    flex: 1,
+    color: "#0F172A",
   },
   itemFooter: {
     borderTopWidth: 1,
     borderTopColor: "#E2E8F0",
     paddingTop: 8,
-    gap: 4,
   },
   quantityRow: {
     flexDirection: "row",
@@ -918,34 +1100,26 @@ const styles = StyleSheet.create({
     alignItems: "center",
   },
   quantityLabel: {
-    fontSize: 10,
+    fontSize: 9,
     fontWeight: "600",
     color: "#94A3B8",
   },
   quantityValue: {
-    fontSize: 13,
+    fontSize: 12,
     fontWeight: "800",
     color: "#0F172A",
   },
-  producedRow: {
-    flexDirection: "row",
-    justifyContent: "space-between",
-    alignItems: "center",
-  },
-  producedLabel: {
-    fontSize: 10,
-    fontWeight: "600",
-    color: "#94A3B8",
-  },
-  producedValue: {
-    fontSize: 11,
-    fontWeight: "700",
-    color: "#10B981",
-  },
-  selectIndicator: {
+  addButton: {
     position: "absolute",
-    bottom: 8,
-    right: 8,
+    bottom: 10,
+    right: 10,
+    backgroundColor: "#fff",
+    borderRadius: 20,
+    elevation: 2,
+    shadowColor: "#000",
+    shadowOffset: { width: 0, height: 2 },
+    shadowOpacity: 0.1,
+    shadowRadius: 4,
   },
   menuBtn: {
     position: "absolute",
@@ -973,5 +1147,101 @@ const styles = StyleSheet.create({
     color: "#64748B",
     fontSize: 14,
     fontWeight: "600",
+  },
+  // Modal Styles
+  modalOverlay: {
+    flex: 1,
+    backgroundColor: "rgba(15, 23, 42, 0.7)",
+    justifyContent: "center",
+    alignItems: "center",
+    padding: 20,
+  },
+  modalContent: {
+    backgroundColor: "#fff",
+    borderRadius: 24,
+    padding: 24,
+    width: "100%",
+    maxWidth: 400,
+    elevation: 8,
+    shadowColor: "#000",
+    shadowOffset: { width: 0, height: 8 },
+    shadowOpacity: 0.3,
+    shadowRadius: 16,
+  },
+  modalHeader: {
+    flexDirection: "row",
+    justifyContent: "space-between",
+    alignItems: "flex-start",
+    marginBottom: 16,
+  },
+  modalIcon: {
+    width: 56,
+    height: 56,
+    borderRadius: 28,
+    backgroundColor: "#DBEAFE",
+    justifyContent: "center",
+    alignItems: "center",
+  },
+  modalCloseButton: {
+    padding: 4,
+  },
+  modalTitle: {
+    fontSize: 20,
+    fontWeight: "800",
+    color: "#0F172A",
+    marginBottom: 20,
+  },
+  modalDetails: {
+    backgroundColor: "#F8FAFC",
+    borderRadius: 12,
+    padding: 16,
+    marginBottom: 24,
+    gap: 12,
+  },
+  modalDetailRow: {
+    flexDirection: "row",
+    justifyContent: "space-between",
+    alignItems: "flex-start",
+  },
+  modalDetailLabel: {
+    fontSize: 12,
+    fontWeight: "600",
+    color: "#64748B",
+    flex: 0.4,
+  },
+  modalDetailValue: {
+    fontSize: 12,
+    fontWeight: "700",
+    color: "#0F172A",
+    flex: 0.6,
+    textAlign: "right",
+  },
+  modalActions: {
+    flexDirection: "row",
+    gap: 12,
+  },
+  modalCancelButton: {
+    flex: 1,
+    paddingVertical: 14,
+    borderRadius: 12,
+    backgroundColor: "#F1F5F9",
+    alignItems: "center",
+  },
+  modalCancelText: {
+    fontSize: 15,
+    fontWeight: "700",
+    color: "#64748B",
+  },
+  modalConfirmButton: {
+    flex: 1,
+    paddingVertical: 14,
+    borderRadius: 12,
+    backgroundColor: "#0F172A",
+    alignItems: "center",
+  },
+  modalConfirmText: {
+    fontSize: 15,
+    fontWeight: "700",
+    color: "#fff",
   },
 });
