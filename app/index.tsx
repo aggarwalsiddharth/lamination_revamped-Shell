@@ -1,11 +1,9 @@
-import { Ionicons, MaterialIcons } from "@expo/vector-icons";
+import { Ionicons } from "@expo/vector-icons";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { useFocusEffect, useRouter } from "expo-router";
 import React, { useCallback, useMemo, useState } from "react";
 import {
   ActivityIndicator,
-  Dimensions,
-  FlatList,
   RefreshControl,
   SafeAreaView,
   ScrollView,
@@ -17,24 +15,29 @@ import {
 } from "react-native";
 import { supabase } from "../lib/supabase";
 
-const { width } = Dimensions.get("window");
-
-type OrderSummary = {
+type ProductionItem = {
+  id: number;
   pi_number: string;
-  party_name: string | null;
-  total_ordered: number;
-  total_produced: number;
-  last_activity: string | null;
-  created_at: string;
+  party_name: string;
+  board_category: string;
+  thickness: string;
+  size: string;
+  finish: string;
+  grade: string;
+  paper1_code: string;
+  paper2_code: string;
+  quantity: number;
+  produced: number;
+  pending: number;
+};
+
+type OrderGroup = {
+  pi_number: string;
+  party_name: string;
+  items: ProductionItem[];
+  total_pending: number;
   bagasse_pending: number;
   non_bagasse_pending: number;
-  isVirtual?: boolean;
-  item_attributes: {
-    grades: string[];
-    finishes: string[];
-    categories: string[];
-    papers: string[];
-  };
 };
 
 type ShiftStats = {
@@ -52,7 +55,7 @@ export default function DashboardScreen() {
   const router = useRouter();
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
-  const [orders, setOrders] = useState<OrderSummary[]>([]);
+  const [orderGroups, setOrderGroups] = useState<OrderGroup[]>([]);
   const [shiftStats, setShiftStats] = useState<ShiftStats>({
     p1: 0,
     p2: 0,
@@ -63,15 +66,7 @@ export default function DashboardScreen() {
     shift: "",
     fullDate: "",
   });
-
   const [search, setSearch] = useState("");
-  const [showFilters, setShowFilters] = useState(false);
-  const [activeFilters, setActiveFilters] = useState({
-    grade: "",
-    finish: "",
-    category: "",
-    paper: "",
-  });
 
   const getShiftDetails = async () => {
     const now = new Date();
@@ -138,45 +133,42 @@ export default function DashboardScreen() {
   const fetchDashboardData = async () => {
     try {
       const { shift, dateStr, fullDate } = await getShiftDetails();
-      const currentStockPI = `STOCK-${dateStr}-${shift}`;
 
+      // Fetch production orders
       const { data: piData, error: piError } = await supabase
         .from("pi_data")
-        .select('pi_number, "party_name_&_address", created_at')
+        .select('pi_number, "party_name_&_address"')
         .eq("status", "Production")
         .order("created_at", { ascending: false });
 
       if (piError) throw piError;
 
-      const realPiNumbers = piData?.map((o) => o.pi_number) || [];
-      const allPiToQuery = [...realPiNumbers, currentStockPI];
+      const piNumbers = piData?.map((p) => p.pi_number) || [];
 
-      const { data: itemData, error: itemError } = await supabase
-        .from("pi_items")
-        .select(
-          "pi_number, quantity, board_category, grade, finish, paper1_code, paper2_code"
-        )
-        .in("pi_number", realPiNumbers);
+      // Fetch items and production logs in parallel
+      const [itemsRes, logsRes, shiftLogsRes] = await Promise.all([
+        supabase
+          .from("pi_items")
+          .select("*")
+          .in("pi_number", piNumbers),
+        supabase
+          .from("det_production_data_duplicate")
+          .select("*")
+          .in("pi_number", piNumbers),
+        supabase
+          .from("det_production_data_duplicate")
+          .select("total, press_number")
+          .eq("production_date", fullDate)
+          .eq("shift", shift),
+      ]);
 
-      if (itemError) throw itemError;
+      const items = itemsRes.data || [];
+      const logs = logsRes.data || [];
+      const shiftLogs = shiftLogsRes.data || [];
 
-      const { data: prodData, error: prodError } = await supabase
-        .from("det_production_data_duplicate")
-        .select(
-          "pi_number, total, board_category, created_at, press_number, shift, production_date"
-        )
-        .in("pi_number", allPiToQuery);
-
-      if (prodError) throw prodError;
-
-      const { data: currentShiftLogs, error: shiftLogsError } = await supabase
-        .from("det_production_data_duplicate")
-        .select("total, press_number")
-        .eq("production_date", fullDate)
-        .eq("shift", shift);
-
-      if (!shiftLogsError && currentShiftLogs) {
-        const statsObj = currentShiftLogs.reduce(
+      // Calculate shift stats
+      if (shiftLogs) {
+        const statsObj = shiftLogs.reduce(
           (acc, log) => {
             const qty = log.total || 0;
             if (log.press_number === 1) acc.p1 += qty;
@@ -191,129 +183,84 @@ export default function DashboardScreen() {
         setShiftStats(statsObj);
       }
 
-      const summarized: OrderSummary[] = (piData || []).map((pi) => {
-        const orderItems =
-          itemData?.filter((i) => i.pi_number === pi.pi_number) || [];
-        const orderProds =
-          prodData?.filter((p) => p.pi_number === pi.pi_number) || [];
+      // Group items by order
+      const orderMap = new Map<string, OrderGroup>();
 
-        const totalOrdered = orderItems.reduce(
-          (acc, curr) => acc + (curr.quantity || 0),
-          0
-        );
-        const totalProduced = orderProds.reduce(
-          (acc, curr) => acc + (curr.total || 0),
-          0
-        );
+      items.forEach((item) => {
+        const piInfo = piData?.find((p) => p.pi_number === item.pi_number);
+        const partyName = piInfo?.["party_name_&_address"] || "Unknown";
 
-        const bagasseOrdered = orderItems
-          .filter((i) => i.board_category === "BAGASSE")
-          .reduce((a, c) => a + (c.quantity || 0), 0);
-        const bagasseProduced = orderProds
-          .filter((p) => p.board_category === "BAGASSE")
-          .reduce((a, c) => a + (c.total || 0), 0);
+        // Calculate produced quantity for this specific item
+        const produced = logs
+          .filter(
+            (l) =>
+              l.pi_number === item.pi_number &&
+              l.board_category === item.board_category &&
+              parseFloat(l.thickness) === parseFloat(item.thickness) &&
+              l.size === item.size &&
+              l.finish === item.finish &&
+              l.paper1_code === item.paper1_code &&
+              l.paper2_code === item.paper2_code &&
+              l.grade !== "C"
+          )
+          .reduce((sum, curr) => sum + curr.total, 0);
 
-        const nonBagasseOrdered = orderItems
-          .filter((i) => i.board_category !== "BAGASSE")
-          .reduce((a, c) => a + (c.quantity || 0), 0);
-        const nonBagasseProduced = orderProds
-          .filter((p) => p.board_category !== "BAGASSE")
-          .reduce((a, c) => a + (c.total || 0), 0);
+        const pending = Math.max(0, item.quantity - produced);
 
-        const latestProd =
-          orderProds.length > 0
-            ? orderProds.sort(
-                (a, b) =>
-                  new Date(b.created_at).getTime() -
-                  new Date(a.created_at).getTime()
-              )[0].created_at
-            : null;
+        // Only include items with pending quantity
+        if (pending > 0) {
+          const productionItem: ProductionItem = {
+            id: item.id,
+            pi_number: item.pi_number,
+            party_name: partyName,
+            board_category: item.board_category,
+            thickness: item.thickness,
+            size: item.size,
+            finish: item.finish,
+            grade: item.grade,
+            paper1_code: item.paper1_code,
+            paper2_code: item.paper2_code,
+            quantity: item.quantity,
+            produced: produced,
+            pending: pending,
+          };
 
-        return {
-          pi_number: pi.pi_number,
-          party_name: pi["party_name_&_address"],
-          total_ordered: totalOrdered,
-          total_produced: totalProduced,
-          last_activity: latestProd,
-          created_at: pi.created_at,
-          bagasse_pending: Math.max(0, bagasseOrdered - bagasseProduced),
-          non_bagasse_pending: Math.max(
-            0,
-            nonBagasseOrdered - nonBagasseProduced
-          ),
-          item_attributes: {
-            grades: Array.from(
-              new Set(orderItems.map((i) => i.grade).filter(Boolean))
-            ),
-            finishes: Array.from(
-              new Set(orderItems.map((i) => i.finish).filter(Boolean))
-            ),
-            categories: Array.from(
-              new Set(orderItems.map((i) => i.board_category).filter(Boolean))
-            ),
-            papers: Array.from(
-              new Set(
-                [
-                  ...orderItems.map((i) => i.paper1_code),
-                  ...orderItems.map((i) => i.paper2_code),
-                ].filter(Boolean)
-              )
-            ),
-          },
-        };
+          if (!orderMap.has(item.pi_number)) {
+            orderMap.set(item.pi_number, {
+              pi_number: item.pi_number,
+              party_name: partyName,
+              items: [],
+              total_pending: 0,
+              bagasse_pending: 0,
+              non_bagasse_pending: 0,
+            });
+          }
+
+          const order = orderMap.get(item.pi_number)!;
+          order.items.push(productionItem);
+          order.total_pending += pending;
+
+          if (item.board_category === "BAGASSE") {
+            order.bagasse_pending += pending;
+          } else {
+            order.non_bagasse_pending += pending;
+          }
+        }
       });
 
-      const stockProds =
-        prodData?.filter((p) => p.pi_number === currentStockPI) || [];
-      const stockTotal = stockProds.reduce(
-        (acc, curr) => acc + (curr.total || 0),
-        0
-      );
-      const stockLatest =
-        stockProds.length > 0
-          ? stockProds.sort(
-              (a, b) =>
-                new Date(b.created_at).getTime() -
-                new Date(a.created_at).getTime()
-            )[0].created_at
-          : null;
+      // Convert map to array and sort
+      const groups = Array.from(orderMap.values()).sort((a, b) => {
+        // Orders with production get priority
+        const aHasProduction = a.items.some((i) => i.produced > 0);
+        const bHasProduction = b.items.some((i) => i.produced > 0);
 
-      summarized.unshift({
-        pi_number: currentStockPI,
-        party_name: "Shift Warehouse Stock",
-        total_ordered: 0,
-        total_produced: stockTotal,
-        last_activity: stockLatest,
-        created_at: new Date().toISOString(),
-        bagasse_pending: 0,
-        non_bagasse_pending: 0,
-        isVirtual: true,
-        item_attributes: {
-          grades: [],
-          finishes: [],
-          categories: [],
-          papers: [],
-        },
+        if (aHasProduction && !bHasProduction) return -1;
+        if (!aHasProduction && bHasProduction) return 1;
+
+        return 0;
       });
 
-      summarized.sort((a, b) => {
-        if (a.isVirtual) return -1;
-        if (b.isVirtual) return 1;
-        const getWeight = (o: OrderSummary) => {
-          if (o.total_produced > 0 && o.total_produced < o.total_ordered)
-            return 0;
-          if (o.total_produced === 0) return 1;
-          return 2;
-        };
-        const weightA = getWeight(a);
-        const weightB = getWeight(b);
-        if (weightA !== weightB) return weightA - weightB;
-        return (
-          new Date(b.created_at).getTime() - new Date(a.created_at).getTime()
-        );
-      });
-
-      setOrders(summarized);
+      setOrderGroups(groups);
     } catch (e) {
       console.error(e);
     } finally {
@@ -329,65 +276,58 @@ export default function DashboardScreen() {
   );
 
   const stats = useMemo(() => {
-    const activeReal = orders.filter((o) => !o.isVirtual);
-    const bagassePending = activeReal.reduce(
+    const bagassePending = orderGroups.reduce(
       (acc, curr) => acc + curr.bagasse_pending,
       0
     );
-    const nonBagassePending = activeReal.reduce(
+    const nonBagassePending = orderGroups.reduce(
       (acc, curr) => acc + curr.non_bagasse_pending,
       0
     );
+    const totalItems = orderGroups.reduce(
+      (acc, curr) => acc + curr.items.length,
+      0
+    );
     return {
-      totalActive: activeReal.length,
+      totalActive: orderGroups.length,
+      totalItems,
       bagassePending,
       nonBagassePending,
     };
-  }, [orders]);
+  }, [orderGroups]);
 
-  const filteredOrders = useMemo(() => {
-    return orders.filter((o) => {
-      const matchesSearch =
-        o.pi_number.toLowerCase().includes(search.toLowerCase()) ||
-        o.party_name?.toLowerCase().includes(search.toLowerCase());
-      if (!matchesSearch) return false;
-      if (o.isVirtual) return true;
-      const matchesGrade =
-        !activeFilters.grade ||
-        o.item_attributes.grades.includes(activeFilters.grade);
-      const matchesFinish =
-        !activeFilters.finish ||
-        o.item_attributes.finishes.includes(activeFilters.finish);
-      const matchesCategory =
-        !activeFilters.category ||
-        o.item_attributes.categories.includes(activeFilters.category);
-      const matchesPaper =
-        !activeFilters.paper ||
-        o.item_attributes.papers.includes(activeFilters.paper);
-      return matchesGrade && matchesFinish && matchesCategory && matchesPaper;
-    });
-  }, [search, orders, activeFilters]);
+  const filteredOrderGroups = useMemo(() => {
+    const query = search.toLowerCase().trim();
+    if (!query) return orderGroups;
 
-  const filterOptions = useMemo(() => {
-    const grades = new Set<string>();
-    const finishes = new Set<string>();
-    const categories = new Set<string>();
-    const papers = new Set<string>();
-    orders.forEach((o) => {
-      o.item_attributes.grades.forEach((v) => grades.add(v));
-      o.item_attributes.finishes.forEach((v) => finishes.add(v));
-      o.item_attributes.categories.forEach((v) => categories.add(v));
-      o.item_attributes.papers.forEach((v) => papers.add(v));
-    });
-    return {
-      grades: Array.from(grades).sort(),
-      finishes: Array.from(finishes).sort(),
-      categories: Array.from(categories).sort(),
-      papers: Array.from(papers).sort(),
-    };
-  }, [orders]);
+    return orderGroups
+      .map((group) => {
+        const piMatch = group.pi_number.toLowerCase().includes(query);
+        const partyMatch = group.party_name.toLowerCase().includes(query);
 
-  const handleOrderPress = (piNumber: string) => {
+        if (piMatch || partyMatch) return group;
+
+        // Filter items within the group
+        const filteredItems = group.items.filter(
+          (item) =>
+            item.board_category.toLowerCase().includes(query) ||
+            item.finish.toLowerCase().includes(query) ||
+            item.size.toLowerCase().includes(query)
+        );
+
+        if (filteredItems.length > 0) {
+          return {
+            ...group,
+            items: filteredItems,
+          };
+        }
+
+        return null;
+      })
+      .filter((g) => g !== null) as OrderGroup[];
+  }, [search, orderGroups]);
+
+  const handleItemPress = (piNumber: string) => {
     const safePiNumber = encodeURIComponent(piNumber);
     router.push(`/production/${safePiNumber}`);
   };
@@ -403,154 +343,20 @@ export default function DashboardScreen() {
     });
   };
 
-  const toggleFilter = (type: keyof typeof activeFilters, value: string) => {
-    setActiveFilters((prev) => ({
-      ...prev,
-      [type]: prev[type] === value ? "" : value,
-    }));
-  };
-
-  const renderFilterSection = (
-    label: string,
-    type: keyof typeof activeFilters,
-    optionsArr: string[]
-  ) => (
-    <View style={styles.filterSection}>
-      <Text style={styles.filterSectionLabel}>{label}</Text>
-      <ScrollView
-        horizontal
-        showsHorizontalScrollIndicator={false}
-        contentContainerStyle={styles.chipScroll}
-      >
-        {optionsArr.map((opt) => (
-          <TouchableOpacity
-            key={opt}
-            style={[
-              styles.chip,
-              activeFilters[type] === opt && styles.chipActive,
-            ]}
-            onPress={() => toggleFilter(type, opt)}
-          >
-            <Text
-              style={[
-                styles.chipText,
-                activeFilters[type] === opt && styles.chipTextActive,
-              ]}
-            >
-              {opt}
-            </Text>
-          </TouchableOpacity>
-        ))}
-      </ScrollView>
-    </View>
-  );
-
-  const isAnyFilterActive = Object.values(activeFilters).some((v) => v !== "");
-
-  const renderOrder = ({ item }: { item: OrderSummary }) => {
-    const progress =
-      item.total_ordered > 0 ? item.total_produced / item.total_ordered : 0;
-    const isCompleted = item.total_ordered > 0 && progress >= 1;
-    const isOngoing =
-      item.total_produced > 0 && !isCompleted && !item.isVirtual;
-
+  if (loading && !refreshing) {
     return (
-      <TouchableOpacity
-        style={[
-          styles.card,
-          item.isVirtual && styles.cardVirtual,
-          isOngoing && styles.cardOngoing,
-        ]}
-        onPress={() => handleOrderPress(item.pi_number)}
-        activeOpacity={0.7}
-      >
-        <View style={styles.cardHeader}>
-          <View style={{ flex: 1 }}>
-            <View style={styles.piRow}>
-              <Text
-                style={[styles.piNumber, item.isVirtual && styles.textVirtual]}
-              >
-                {item.pi_number}
-              </Text>
-              {item.isVirtual && (
-                <View style={styles.stockBadge}>
-                  <Text style={styles.stockBadgeText}>CURRENT SHIFT</Text>
-                </View>
-              )}
-              {isOngoing && (
-                <View style={styles.ongoingBadge}>
-                  <Text style={styles.ongoingBadgeText}>ONGOING</Text>
-                </View>
-              )}
-            </View>
-            <Text style={styles.partyName} numberOfLines={1}>
-              {item.party_name}
-            </Text>
-          </View>
-          {!item.isVirtual && (
-            <View style={styles.progressTextContainer}>
-              <Text
-                style={[
-                  styles.progressPercent,
-                  isCompleted && styles.textSuccess,
-                  isOngoing && styles.textOngoing,
-                ]}
-              >
-                {Math.round(progress * 100)}%
-              </Text>
-            </View>
-          )}
+      <SafeAreaView style={styles.container}>
+        <View style={styles.centered}>
+          <ActivityIndicator size="large" color="#0F172A" />
+          <Text style={styles.loadingText}>Loading production queue...</Text>
         </View>
-
-        {!item.isVirtual ? (
-          <View style={styles.progressBarBg}>
-            <View
-              style={[
-                styles.progressBarFill,
-                { width: `${Math.min(progress * 100, 100)}%` },
-                isCompleted && styles.bgSuccess,
-                isOngoing && styles.bgOngoing,
-              ]}
-            />
-          </View>
-        ) : (
-          <View style={styles.virtualInfo}>
-            <Ionicons name="information-circle" size={14} color="#6366F1" />
-            <Text style={styles.virtualInfoText}>
-              Add items produced for stock here
-            </Text>
-          </View>
-        )}
-
-        <View style={styles.cardFooter}>
-          <View style={styles.footerStat}>
-            <Ionicons name="layers-outline" size={14} color="#64748B" />
-            <Text style={styles.footerText}>
-              <Text style={styles.boldText}>{item.total_produced}</Text>{" "}
-              {item.isVirtual
-                ? "Boards Produced"
-                : `/ ${item.total_ordered} Boards`}
-            </Text>
-          </View>
-          {item.last_activity && (
-            <View style={styles.footerStat}>
-              <Ionicons name="time-outline" size={14} color="#94A3B8" />
-              <Text style={styles.timeText}>
-                Last:{" "}
-                {new Date(item.last_activity).toLocaleTimeString([], {
-                  hour: "2-digit",
-                  minute: "2-digit",
-                })}
-              </Text>
-            </View>
-          )}
-        </View>
-      </TouchableOpacity>
+      </SafeAreaView>
     );
-  };
+  }
 
   return (
     <SafeAreaView style={styles.container}>
+      {/* Header with Shift Stats */}
       <View style={styles.topStatsContainer}>
         <View style={styles.mainStats}>
           <View style={styles.statBox}>
@@ -629,133 +435,182 @@ export default function DashboardScreen() {
         </View>
       </View>
 
-      <View style={styles.searchBarWrapper}>
-        <View style={styles.searchContainer}>
-          <MaterialIcons name="search" size={20} color="#94A3B8" />
-          <TextInput
-            style={styles.searchInput}
-            placeholder="Search order or party..."
-            value={search}
-            onChangeText={setSearch}
-            placeholderTextColor="#94A3B8"
+      <ScrollView
+        style={styles.scrollView}
+        showsVerticalScrollIndicator={false}
+        refreshControl={
+          <RefreshControl
+            refreshing={refreshing}
+            onRefresh={fetchDashboardData}
+            tintColor="#0F172A"
           />
-          <TouchableOpacity
-            style={[
-              styles.filterTrigger,
-              isAnyFilterActive && styles.filterTriggerActive,
-            ]}
-            onPress={() => setShowFilters(!showFilters)}
-          >
-            <Ionicons
-              name="options"
-              size={18}
-              color={isAnyFilterActive ? "#fff" : "#64748B"}
-            />
-            <Text
-              style={[
-                styles.filterTriggerText,
-                isAnyFilterActive && styles.filterTriggerTextActive,
-              ]}
-            >
-              Filter
-            </Text>
-          </TouchableOpacity>
-        </View>
-        <TouchableOpacity
-          style={styles.menuBtn}
-          onPress={() => router.push("/more")}
-        >
-          <Ionicons name="apps" size={22} color="#1E293B" />
-        </TouchableOpacity>
-      </View>
-
-      {showFilters && (
-        <View style={styles.filterTray}>
-          {renderFilterSection("GRADE", "grade", filterOptions.grades)}
-          {renderFilterSection("FINISH", "finish", filterOptions.finishes)}
-          {renderFilterSection(
-            "CATEGORY",
-            "category",
-            filterOptions.categories
-          )}
-          {renderFilterSection("PAPER", "paper", filterOptions.papers)}
-          <TouchableOpacity
-            style={styles.clearFilterBtn}
-            onPress={() => {
-              setActiveFilters({
-                grade: "",
-                finish: "",
-                category: "",
-                paper: "",
-              });
-              setShowFilters(false);
-            }}
-          >
-            <Text style={styles.clearFilterText}>Reset All Filters</Text>
-          </TouchableOpacity>
-        </View>
-      )}
-
-      {loading ? (
-        <View style={styles.centered}>
-          <ActivityIndicator size="large" color="#0F172A" />
-          <Text style={styles.loadingText}>Fetching Production Queue...</Text>
-        </View>
-      ) : (
-        <FlatList
-          data={filteredOrders}
-          renderItem={renderOrder}
-          keyExtractor={(item) => item.pi_number}
-          contentContainerStyle={styles.list}
-          refreshControl={
-            <RefreshControl
-              refreshing={refreshing}
-              onRefresh={fetchDashboardData}
-              tintColor="#0F172A"
-            />
-          }
-          ListEmptyComponent={
-            <View style={styles.empty}>
-              <Ionicons name="funnel-outline" size={48} color="#E2E8F0" />
-              <Text style={styles.emptyText}>No matching orders found.</Text>
-              {isAnyFilterActive && (
-                <TouchableOpacity
-                  onPress={() =>
-                    setActiveFilters({
-                      grade: "",
-                      finish: "",
-                      category: "",
-                      paper: "",
-                    })
-                  }
-                >
-                  <Text
-                    style={{
-                      color: "#6366F1",
-                      fontWeight: "700",
-                      marginTop: 10,
-                    }}
-                  >
-                    Clear Filters
-                  </Text>
-                </TouchableOpacity>
-              )}
+        }
+      >
+        {/* Search Bar */}
+        <View style={styles.searchSection}>
+          <View style={styles.sectionHeader}>
+            <View style={{ flex: 1 }}>
+              <View style={styles.row}>
+                <Text style={styles.sectionLabel}>PRODUCTION ITEMS</Text>
+                <View style={styles.countBadge}>
+                  <Text style={styles.countBadgeText}>{stats.totalItems}</Text>
+                </View>
+              </View>
+              <Text style={styles.sectionSubtext}>
+                Select an item to start production
+              </Text>
             </View>
-          }
-        />
-      )}
+            <View style={styles.searchBox}>
+              <Ionicons name="search" size={14} color="#94A3B8" />
+              <TextInput
+                style={styles.searchInput}
+                placeholder="Search..."
+                value={search}
+                onChangeText={setSearch}
+                placeholderTextColor="#94A3B8"
+              />
+            </View>
+          </View>
+        </View>
+
+        {/* Order Groups with Items */}
+        <View style={styles.ordersSection}>
+          {filteredOrderGroups.length === 0 ? (
+            <View style={styles.emptyState}>
+              <Ionicons name="checkmark-circle" size={48} color="#10B981" />
+              <Text style={styles.emptyStateText}>
+                {search ? "No results found" : "All orders completed!"}
+              </Text>
+            </View>
+          ) : (
+            filteredOrderGroups.map((order) => (
+              <View key={order.pi_number} style={styles.orderCard}>
+                {/* Order Header */}
+                <View style={styles.orderHeader}>
+                  <View style={styles.orderInfo}>
+                    <Text style={styles.orderNumber}>{order.pi_number}</Text>
+                    <Text style={styles.orderParty} numberOfLines={1}>
+                      {order.party_name}
+                    </Text>
+                  </View>
+                  <View style={styles.orderStats}>
+                    <View style={styles.orderStatItem}>
+                      <Text style={styles.orderStatValue}>
+                        {order.total_pending.toLocaleString()}
+                      </Text>
+                      <Text style={styles.orderStatLabel}>pending</Text>
+                    </View>
+                  </View>
+                </View>
+
+                {/* Items Horizontal Scroll */}
+                <ScrollView
+                  horizontal
+                  showsHorizontalScrollIndicator={false}
+                  contentContainerStyle={styles.itemsList}
+                >
+                  {order.items.map((item) => (
+                    <TouchableOpacity
+                      key={item.id}
+                      style={styles.itemCard}
+                      onPress={() => handleItemPress(item.pi_number)}
+                      activeOpacity={0.7}
+                    >
+                      {/* Category Badge */}
+                      <View
+                        style={[
+                          styles.categoryBadge,
+                          item.board_category === "BAGASSE" &&
+                            styles.categoryBadgeBagasse,
+                        ]}
+                      >
+                        <Text style={styles.categoryText}>
+                          {item.board_category}
+                        </Text>
+                      </View>
+
+                      {/* Finish Badge */}
+                      <View style={styles.finishBadge}>
+                        <Text style={styles.finishText}>
+                          {item.finish.toUpperCase()}
+                        </Text>
+                      </View>
+
+                      {/* Specs */}
+                      <View style={styles.itemSpecs}>
+                        <Text style={styles.specText}>
+                          {item.thickness}mm • {item.size}
+                        </Text>
+                        <Text style={styles.gradeText}>Grade: {item.grade}</Text>
+                      </View>
+
+                      {/* Papers */}
+                      <View style={styles.paperInfo}>
+                        <Ionicons name="document" size={10} color="#64748B" />
+                        <Text style={styles.paperText} numberOfLines={1}>
+                          {item.paper1_code}
+                          {item.paper1_code !== item.paper2_code &&
+                            ` / ${item.paper2_code}`}
+                        </Text>
+                      </View>
+
+                      {/* Pending Quantity */}
+                      <View style={styles.itemFooter}>
+                        <View style={styles.quantityRow}>
+                          <Text style={styles.quantityLabel}>Pending:</Text>
+                          <Text style={styles.quantityValue}>
+                            {item.pending.toLocaleString()}
+                          </Text>
+                        </View>
+                        {item.produced > 0 && (
+                          <View style={styles.producedRow}>
+                            <Text style={styles.producedLabel}>Done:</Text>
+                            <Text style={styles.producedValue}>
+                              {item.produced.toLocaleString()}
+                            </Text>
+                          </View>
+                        )}
+                      </View>
+
+                      {/* Selection Indicator */}
+                      <View style={styles.selectIndicator}>
+                        <Ionicons
+                          name="add-circle"
+                          size={20}
+                          color="#3B82F6"
+                        />
+                      </View>
+                    </TouchableOpacity>
+                  ))}
+                </ScrollView>
+              </View>
+            ))
+          )}
+        </View>
+      </ScrollView>
+
+      {/* Menu Button */}
+      <TouchableOpacity
+        style={styles.menuBtn}
+        onPress={() => router.push("/more")}
+      >
+        <Ionicons name="apps" size={24} color="#fff" />
+      </TouchableOpacity>
     </SafeAreaView>
   );
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: "#F8FAFC" },
+  container: {
+    flex: 1,
+    backgroundColor: "#F8FAFC",
+  },
   topStatsContainer: {
     padding: 16,
     backgroundColor: "#0F172A",
     borderBottomLeftRadius: 24,
     borderBottomRightRadius: 24,
-    paddingBottom: 40,
+    paddingBottom: 20,
   },
   mainStats: {
     flexDirection: "row",
@@ -849,168 +704,274 @@ const styles = StyleSheet.create({
     marginBottom: 1,
   },
   totalInfoValue: { color: "#10B981", fontSize: 15, fontWeight: "900" },
-  searchBarWrapper: {
-    flexDirection: "row",
-    alignItems: "center",
-    paddingHorizontal: 16,
-    marginTop: -20,
-    marginBottom: 10,
-    gap: 10,
-  },
-  searchContainer: {
+  scrollView: {
     flex: 1,
+  },
+  searchSection: {
+    padding: 12,
+  },
+  sectionHeader: {
+    flexDirection: "row",
+    justifyContent: "space-between",
+    alignItems: "center",
+    marginBottom: 12,
+  },
+  sectionLabel: {
+    fontSize: 11,
+    fontWeight: "800",
+    color: "#64748B",
+    letterSpacing: 1,
+  },
+  sectionSubtext: {
+    fontSize: 10,
+    color: "#94A3B8",
+    fontWeight: "500",
+    marginTop: 2,
+  },
+  row: {
     flexDirection: "row",
     alignItems: "center",
-    backgroundColor: "#FFFFFF",
-    paddingHorizontal: 14,
-    height: 52,
-    borderRadius: 16,
-    elevation: 4,
-    shadowColor: "#000",
-    shadowOpacity: 0.1,
-    shadowRadius: 10,
+  },
+  countBadge: {
+    backgroundColor: "#F1F5F9",
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: 8,
+    marginLeft: 8,
+  },
+  countBadgeText: {
+    fontSize: 10,
+    fontWeight: "800",
+    color: "#64748B",
+  },
+  searchBox: {
+    flexDirection: "row",
+    alignItems: "center",
+    backgroundColor: "#F8FAFC",
+    paddingHorizontal: 12,
+    height: 36,
+    borderRadius: 10,
+    width: 150,
+    borderWidth: 1,
+    borderColor: "#E2E8F0",
   },
   searchInput: {
     flex: 1,
-    marginLeft: 10,
-    fontSize: 15,
+    marginLeft: 8,
+    fontSize: 13,
     color: "#1E293B",
     fontWeight: "500",
+    padding: 0,
   },
-  filterTrigger: {
-    height: 36,
-    backgroundColor: "#F1F5F9",
-    borderRadius: 10,
-    flexDirection: "row",
+  ordersSection: {
+    padding: 12,
+    paddingTop: 0,
+    paddingBottom: 100,
+  },
+  emptyState: {
+    padding: 40,
     alignItems: "center",
-    paddingHorizontal: 12,
-    gap: 6,
-  },
-  filterTriggerActive: { backgroundColor: "#6366F1" },
-  filterTriggerText: { fontSize: 13, fontWeight: "700", color: "#64748B" },
-  filterTriggerTextActive: { color: "#fff" },
-  menuBtn: {
-    width: 52,
-    height: 52,
-    backgroundColor: "#FFFFFF",
-    borderRadius: 16,
-    justifyContent: "center",
-    alignItems: "center",
-    elevation: 4,
-  },
-  filterTray: {
     backgroundColor: "#fff",
-    marginHorizontal: 16,
-    marginBottom: 16,
-    padding: 16,
-    borderRadius: 16,
+    borderRadius: 20,
+    borderWidth: 2,
+    borderColor: "#E2E8F0",
+    borderStyle: "dashed",
+  },
+  emptyStateText: {
+    marginTop: 12,
+    fontSize: 14,
+    fontWeight: "600",
+    color: "#64748B",
+  },
+  orderCard: {
+    backgroundColor: "#fff",
+    borderRadius: 14,
+    padding: 12,
+    marginBottom: 12,
     borderWidth: 1,
     borderColor: "#E2E8F0",
-    elevation: 1,
   },
-  filterSection: { marginBottom: 12 },
-  filterSectionLabel: {
+  orderHeader: {
+    flexDirection: "row",
+    justifyContent: "space-between",
+    alignItems: "center",
+    paddingBottom: 10,
+    borderBottomWidth: 1,
+    borderBottomColor: "#F1F5F9",
+    marginBottom: 10,
+  },
+  orderInfo: {
+    flex: 1,
+  },
+  orderNumber: {
+    fontSize: 15,
+    fontWeight: "800",
+    color: "#0F172A",
+  },
+  orderParty: {
+    fontSize: 11,
+    color: "#64748B",
+    fontWeight: "500",
+    marginTop: 1,
+  },
+  orderStats: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 10,
+  },
+  orderStatItem: {
+    backgroundColor: "#F8FAFC",
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: 8,
+    alignItems: "center",
+    borderWidth: 1,
+    borderColor: "#E2E8F0",
+  },
+  orderStatValue: {
+    fontSize: 14,
+    fontWeight: "800",
+    color: "#0F172A",
+  },
+  orderStatLabel: {
+    fontSize: 9,
+    fontWeight: "600",
+    color: "#94A3B8",
+    marginTop: -2,
+  },
+  itemsList: {
+    paddingVertical: 2,
+    gap: 10,
+  },
+  itemCard: {
+    width: 160,
+    backgroundColor: "#F8FAFC",
+    borderRadius: 12,
+    padding: 10,
+    borderWidth: 1.5,
+    borderColor: "#E2E8F0",
+  },
+  categoryBadge: {
+    backgroundColor: "#3B82F6",
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 6,
+    alignSelf: "flex-start",
+    marginBottom: 6,
+  },
+  categoryBadgeBagasse: {
+    backgroundColor: "#10B981",
+  },
+  categoryText: {
     fontSize: 9,
     fontWeight: "800",
-    color: "#94A3B8",
-    letterSpacing: 0.5,
+    color: "#fff",
+  },
+  finishBadge: {
+    backgroundColor: "#F1F5F9",
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    borderRadius: 4,
+    alignSelf: "flex-start",
     marginBottom: 8,
   },
-  chipScroll: { gap: 8 },
-  chip: {
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-    borderRadius: 20,
-    backgroundColor: "#F8FAFC",
-    borderWidth: 1,
-    borderColor: "#E2E8F0",
-  },
-  chipActive: { backgroundColor: "#6366F1", borderColor: "#6366F1" },
-  chipText: { fontSize: 11, fontWeight: "700", color: "#64748B" },
-  chipTextActive: { color: "#fff" },
-  clearFilterBtn: { marginTop: 4, paddingVertical: 8, alignItems: "center" },
-  clearFilterText: { fontSize: 11, fontWeight: "800", color: "#EF4444" },
-  list: { padding: 16, paddingBottom: 100 },
-  card: {
-    backgroundColor: "#FFFFFF",
-    padding: 16,
-    borderRadius: 20,
-    marginBottom: 16,
-    borderWidth: 1,
-    borderColor: "#F1F5F9",
-    elevation: 2,
-  },
-  cardVirtual: { borderColor: "#C7D2FE", backgroundColor: "#EEF2FF" },
-  cardOngoing: { borderColor: "#DBEAFE" },
-  cardHeader: {
-    flexDirection: "row",
-    justifyContent: "space-between",
-    marginBottom: 12,
-  },
-  piRow: { flexDirection: "row", alignItems: "center", gap: 8 },
-  piNumber: { fontSize: 18, fontWeight: "800", color: "#0F172A" },
-  textVirtual: { color: "#4338CA" },
-  stockBadge: {
-    backgroundColor: "#4338CA",
-    paddingHorizontal: 6,
-    paddingVertical: 2,
-    borderRadius: 4,
-  },
-  stockBadgeText: { fontSize: 8, fontWeight: "800", color: "#fff" },
-  ongoingBadge: {
-    backgroundColor: "#DBEAFE",
-    paddingHorizontal: 6,
-    paddingVertical: 2,
-    borderRadius: 4,
-  },
-  ongoingBadgeText: { fontSize: 8, fontWeight: "800", color: "#1D4ED8" },
-  partyName: {
-    fontSize: 14,
+  finishText: {
+    fontSize: 8,
+    fontWeight: "800",
     color: "#64748B",
-    marginTop: 2,
+  },
+  itemSpecs: {
+    marginBottom: 6,
+  },
+  specText: {
+    fontSize: 11,
+    fontWeight: "700",
+    color: "#0F172A",
+    marginBottom: 2,
+  },
+  gradeText: {
+    fontSize: 10,
+    color: "#64748B",
     fontWeight: "500",
   },
-  progressTextContainer: { alignItems: "flex-end" },
-  progressPercent: { fontSize: 18, fontWeight: "800", color: "#0F172A" },
-  textSuccess: { color: "#10B981" },
-  textOngoing: { color: "#2563EB" },
-  progressBarBg: {
-    height: 8,
-    backgroundColor: "#F1F5F9",
-    borderRadius: 4,
-    overflow: "hidden",
-    marginBottom: 12,
-  },
-  progressBarFill: {
-    height: "100%",
-    backgroundColor: "#CBD5E1",
-    borderRadius: 4,
-  },
-  bgSuccess: { backgroundColor: "#10B981" },
-  bgOngoing: { backgroundColor: "#3B82F6" },
-  virtualInfo: {
+  paperInfo: {
     flexDirection: "row",
     alignItems: "center",
-    gap: 6,
-    marginBottom: 12,
+    gap: 4,
+    marginBottom: 10,
   },
-  virtualInfoText: { fontSize: 12, color: "#6366F1", fontWeight: "600" },
-  cardFooter: {
+  paperText: {
+    fontSize: 9,
+    fontWeight: "700",
+    color: "#3B82F6",
+    flex: 1,
+  },
+  itemFooter: {
+    borderTopWidth: 1,
+    borderTopColor: "#E2E8F0",
+    paddingTop: 8,
+    gap: 4,
+  },
+  quantityRow: {
     flexDirection: "row",
     justifyContent: "space-between",
     alignItems: "center",
   },
-  footerStat: { flexDirection: "row", alignItems: "center", gap: 6 },
-  footerText: { fontSize: 13, color: "#475569", fontWeight: "500" },
-  boldText: { color: "#1E293B", fontWeight: "700" },
-  timeText: { fontSize: 11, color: "#94A3B8" },
+  quantityLabel: {
+    fontSize: 10,
+    fontWeight: "600",
+    color: "#94A3B8",
+  },
+  quantityValue: {
+    fontSize: 13,
+    fontWeight: "800",
+    color: "#0F172A",
+  },
+  producedRow: {
+    flexDirection: "row",
+    justifyContent: "space-between",
+    alignItems: "center",
+  },
+  producedLabel: {
+    fontSize: 10,
+    fontWeight: "600",
+    color: "#94A3B8",
+  },
+  producedValue: {
+    fontSize: 11,
+    fontWeight: "700",
+    color: "#10B981",
+  },
+  selectIndicator: {
+    position: "absolute",
+    bottom: 8,
+    right: 8,
+  },
+  menuBtn: {
+    position: "absolute",
+    bottom: 20,
+    right: 20,
+    width: 56,
+    height: 56,
+    backgroundColor: "#0F172A",
+    borderRadius: 28,
+    justifyContent: "center",
+    alignItems: "center",
+    elevation: 8,
+    shadowColor: "#000",
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.3,
+    shadowRadius: 8,
+  },
   centered: {
     flex: 1,
     justifyContent: "center",
     alignItems: "center",
     gap: 12,
   },
-  loadingText: { color: "#64748B", fontSize: 14 },
-  empty: { padding: 60, alignItems: "center", gap: 12 },
-  emptyText: { color: "#94A3B8", fontSize: 15 },
+  loadingText: {
+    color: "#64748B",
+    fontSize: 14,
+    fontWeight: "600",
+  },
 });
