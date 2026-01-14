@@ -92,6 +92,7 @@ export default function DashboardScreen() {
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [productionLogs, setProductionLogs] = useState<Record<string, ProductionEntry[]>>({});
   const [expandedOrders, setExpandedOrders] = useState<Set<string>>(new Set());
+  const [expandedItemLogs, setExpandedItemLogs] = useState<Set<number>>(new Set());
   const [editingLog, setEditingLog] = useState<{
     id: number;
     pressNo: number;
@@ -567,6 +568,16 @@ export default function DashboardScreen() {
     setProductionModalVisible(true);
   };
 
+  const toggleItemLogs = (itemId: number) => {
+    const newExpanded = new Set(expandedItemLogs);
+    if (newExpanded.has(itemId)) {
+      newExpanded.delete(itemId);
+    } else {
+      newExpanded.add(itemId);
+    }
+    setExpandedItemLogs(newExpanded);
+  };
+
   const navigateToShiftHistory = (pressNum?: number) => {
     router.push({
       pathname: "/history",
@@ -849,38 +860,36 @@ export default function DashboardScreen() {
                         {paperNames}
                       </Text>
 
-                      {/* Top 3 Critical Info Grid */}
-                      <View style={styles.criticalGrid}>
-                        <View style={styles.criticalBlock}>
-                          <Text style={styles.criticalValue}>
-                            {item.board_category === "BAGASSE" ? "BAG" : item.board_category.substring(0, 3)}
+                      {/* Board Details - Full Text, No Abbreviations */}
+                      <View style={styles.boardDetailsBlock}>
+                        <Text style={styles.boardDetailsLabel}>BOARD DETAILS</Text>
+                        <Text style={styles.boardDetailsValue} numberOfLines={1} adjustsFontSizeToFit>
+                          {item.board_category} - {item.thickness}mm - {item.size}
+                        </Text>
+                      </View>
+
+                      {/* Lamination Grid - Grade & Finish */}
+                      <View style={styles.laminationGrid}>
+                        <View style={styles.laminationBlock}>
+                          <Text style={styles.laminationValue} numberOfLines={1} adjustsFontSizeToFit>
+                            {item.grade}
                           </Text>
-                          <Text style={styles.criticalSubvalue}>({item.thickness}mm)</Text>
-                          <Text style={styles.criticalLabel}>Board</Text>
+                          <Text style={styles.laminationLabel}>GRADE</Text>
                         </View>
-                        <View style={styles.criticalBlock}>
-                          <Text style={styles.criticalValue}>
-                            {item.grade === "BLISTER" ? "BL" : item.grade}
+                        <View style={styles.laminationBlock}>
+                          <Text style={styles.laminationValue} numberOfLines={1} adjustsFontSizeToFit>
+                            {item.finish}
                           </Text>
-                          <Text style={styles.criticalLabel}>Grade</Text>
-                        </View>
-                        <View style={styles.criticalBlock}>
-                          <Text style={styles.criticalValue}>
-                            {item.finish.length > 4 ? item.finish.substring(0, 4).toUpperCase() : item.finish.toUpperCase()}
-                          </Text>
-                          <Text style={styles.criticalLabel}>Finish</Text>
+                          <Text style={styles.laminationLabel}>FINISH</Text>
                         </View>
                       </View>
 
-                      {/* Size Display */}
-                      <View style={styles.sizeDisplay}>
-                        <Text style={styles.sizeLabel}>SIZE</Text>
-                        <Text style={styles.sizeValue}>{item.size}</Text>
-                      </View>
-
-                      {/* Production Progress */}
-                      <View style={styles.productionSection}>
-                        <Text style={styles.productionLabel}>PRODUCTION</Text>
+                      {/* Production Progress - Compact with Plus Icon */}
+                      <View style={styles.productionSectionCompact}>
+                        <View style={styles.productionHeader}>
+                          <Text style={styles.productionLabel}>PRODUCTION</Text>
+                          <Ionicons name="add-circle" size={18} color="#3B82F6" />
+                        </View>
                         <View style={styles.productionNumbers}>
                           <Text style={[
                             styles.productionDone,
@@ -905,58 +914,68 @@ export default function DashboardScreen() {
                         </View>
                       </View>
 
-                      {/* Production Logs - Horizontally Scrollable */}
+                      {/* Production Logs - Expandable Section */}
                       {itemLogs.length > 0 && (
-                        <View style={styles.logsContainer}>
-                          <Text style={styles.logsLabel}>LOGS</Text>
-                          <ScrollView
-                            horizontal
-                            showsHorizontalScrollIndicator={false}
-                            contentContainerStyle={styles.logsContent}
+                        <View style={styles.logsExpandableSection}>
+                          <TouchableOpacity
+                            style={styles.logsToggle}
+                            onPress={() => toggleItemLogs(item.id)}
+                            activeOpacity={0.7}
                           >
-                            {itemLogs.map((log) => {
-                              const formattedDate = new Date(log.production_date).toLocaleDateString("en-GB", {
-                                day: "2-digit",
-                                month: "short",
-                              });
-                              return (
-                                <TouchableOpacity
-                                  key={log.id}
-                                  style={[
-                                    styles.logBadge,
-                                    log.grade === "C" && styles.logBadgeBGrade,
-                                  ]}
-                                  onPress={() => handleEditLog(item, log)}
-                                  activeOpacity={0.7}
-                                >
-                                  <View style={[
-                                    styles.logHeader,
-                                    log.grade === "C" && styles.logHeaderBGrade,
-                                  ]}>
-                                    <Text style={styles.logHeaderText}>
-                                      {log.grade === "C" ? "B-GRADE" : `Press-${log.press_number}`}
-                                    </Text>
-                                  </View>
-                                  <View style={styles.logBody}>
-                                    <Text style={[
-                                      styles.logQty,
-                                      log.grade === "C" && { color: "#B45309" },
+                            <Text style={styles.logsToggleText}>
+                              LOGS ({itemLogs.length})
+                            </Text>
+                            <Ionicons
+                              name={expandedItemLogs.has(item.id) ? "chevron-up" : "chevron-down"}
+                              size={16}
+                              color="#3B82F6"
+                            />
+                          </TouchableOpacity>
+
+                          {expandedItemLogs.has(item.id) && (
+                            <ScrollView
+                              horizontal
+                              showsHorizontalScrollIndicator={true}
+                              style={styles.logsScrollView}
+                              contentContainerStyle={styles.logsContent}
+                            >
+                              {itemLogs.map((log) => {
+                                const formattedDate = new Date(log.production_date).toLocaleDateString("en-GB", {
+                                  day: "2-digit",
+                                  month: "short",
+                                });
+                                return (
+                                  <TouchableOpacity
+                                    key={log.id}
+                                    style={[
+                                      styles.logBadgeSmall,
+                                      log.grade === "C" && styles.logBadgeBGrade,
+                                    ]}
+                                    onPress={() => handleEditLog(item, log)}
+                                    activeOpacity={0.7}
+                                  >
+                                    <View style={[
+                                      styles.logHeaderSmall,
+                                      log.grade === "C" && styles.logHeaderBGrade,
                                     ]}>
-                                      {log.total}
-                                    </Text>
-                                  </View>
-                                  <View style={[
-                                    styles.logFooter,
-                                    log.grade === "C" && styles.logFooterBGrade,
-                                  ]}>
-                                    <Text style={styles.logFooterText}>
-                                      {formattedDate} • {log.shift.toUpperCase()}
-                                    </Text>
-                                  </View>
-                                </TouchableOpacity>
-                              );
-                            })}
-                          </ScrollView>
+                                      <Text style={styles.logHeaderTextSmall}>
+                                        P{log.press_number}
+                                      </Text>
+                                    </View>
+                                    <View style={styles.logBodySmall}>
+                                      <Text style={styles.logQtySmall}>
+                                        {log.total}
+                                      </Text>
+                                    </View>
+                                    <View style={styles.logFooterSmall}>
+                                      <Text style={styles.logDateText}>{formattedDate}</Text>
+                                      <Text style={styles.logShiftText}>{log.shift}</Text>
+                                    </View>
+                                  </TouchableOpacity>
+                                );
+                              })}
+                            </ScrollView>
+                          )}
                         </View>
                       )}
                     </TouchableOpacity>
@@ -1342,105 +1361,105 @@ const styles = StyleSheet.create({
     marginBottom: 10,
     textAlign: "center",
   },
-  // Critical Info Grid (Top 3)
-  criticalGrid: {
+  // Board Details Block - Full Text
+  boardDetailsBlock: {
+    backgroundColor: "#F8FAFC",
+    borderRadius: 10,
+    padding: 10,
+    marginBottom: 8,
+    borderWidth: 1,
+    borderColor: "#E2E8F0",
+  },
+  boardDetailsLabel: {
+    fontSize: 7,
+    fontWeight: "900",
+    color: "#64748B",
+    letterSpacing: 0.8,
+    marginBottom: 4,
+  },
+  boardDetailsValue: {
+    fontSize: 13,
+    fontWeight: "800",
+    color: "#0F172A",
+    lineHeight: 16,
+  },
+  // Lamination Grid - Grade & Finish
+  laminationGrid: {
     flexDirection: "row",
     gap: 8,
-    marginBottom: 10,
+    marginBottom: 8,
   },
-  criticalBlock: {
+  laminationBlock: {
     flex: 1,
     backgroundColor: "#F8FAFC",
     borderRadius: 10,
     paddingVertical: 8,
-    paddingHorizontal: 6,
+    paddingHorizontal: 8,
     alignItems: "center",
     borderWidth: 1,
     borderColor: "#E2E8F0",
-    minHeight: 60,
+    minHeight: 50,
     justifyContent: "center",
   },
-  criticalValue: {
-    fontSize: 15,
+  laminationValue: {
+    fontSize: 13,
     fontWeight: "900",
     color: "#0F172A",
-    lineHeight: 16,
+    lineHeight: 14,
+    marginBottom: 4,
   },
-  criticalSubvalue: {
-    fontSize: 10,
+  laminationLabel: {
+    fontSize: 7,
     fontWeight: "700",
     color: "#64748B",
-    marginTop: 2,
-  },
-  criticalLabel: {
-    fontSize: 8,
-    fontWeight: "700",
-    color: "#64748B",
-    marginTop: 4,
     textTransform: "uppercase",
     letterSpacing: 0.5,
   },
-  // Size Display
-  sizeDisplay: {
-    backgroundColor: "#F1F5F9",
-    borderRadius: 8,
-    padding: 8,
-    marginBottom: 10,
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "space-between",
-  },
-  sizeLabel: {
-    fontSize: 8,
-    fontWeight: "900",
-    color: "#64748B",
-    letterSpacing: 0.8,
-  },
-  sizeValue: {
-    fontSize: 16,
-    fontWeight: "900",
-    color: "#0F172A",
-  },
-  // Production Section
-  productionSection: {
+  // Production Section - Compact with Plus Icon
+  productionSectionCompact: {
     backgroundColor: "#F8FAFC",
     borderRadius: 10,
-    padding: 10,
-    marginBottom: 10,
+    padding: 8,
+    marginBottom: 8,
     borderWidth: 1,
     borderColor: "#E2E8F0",
   },
+  productionHeader: {
+    flexDirection: "row",
+    justifyContent: "space-between",
+    alignItems: "center",
+    marginBottom: 4,
+  },
   productionLabel: {
-    fontSize: 8,
+    fontSize: 7,
     fontWeight: "900",
     color: "#64748B",
     letterSpacing: 0.8,
-    marginBottom: 6,
   },
   productionNumbers: {
     flexDirection: "row",
     alignItems: "baseline",
     justifyContent: "center",
-    marginBottom: 6,
+    marginBottom: 4,
   },
   productionDone: {
-    fontSize: 26,
+    fontSize: 20,
     fontWeight: "900",
     color: "#0F172A",
   },
   productionSlash: {
-    fontSize: 20,
+    fontSize: 16,
     fontWeight: "700",
     color: "#94A3B8",
-    marginHorizontal: 4,
+    marginHorizontal: 3,
   },
   productionTotal: {
-    fontSize: 18,
+    fontSize: 16,
     fontWeight: "700",
     color: "#64748B",
   },
   progressBar: {
-    height: 6,
+    height: 5,
     backgroundColor: "#E2E8F0",
     borderRadius: 3,
     overflow: "hidden",
@@ -1449,26 +1468,42 @@ const styles = StyleSheet.create({
     height: "100%",
     borderRadius: 3,
   },
-  // Production Logs - Horizontally Scrollable
-  logsContainer: {
+  // Production Logs - Expandable Section
+  logsExpandableSection: {
     borderTopWidth: 1,
     borderTopColor: "#E2E8F0",
     paddingTop: 8,
   },
-  logsLabel: {
-    fontSize: 8,
+  logsToggle: {
+    flexDirection: "row",
+    justifyContent: "space-between",
+    alignItems: "center",
+    backgroundColor: "#F8FAFC",
+    paddingVertical: 8,
+    paddingHorizontal: 10,
+    borderRadius: 8,
+    marginBottom: 8,
+    borderWidth: 1,
+    borderColor: "#3B82F6",
+  },
+  logsToggleText: {
+    fontSize: 9,
     fontWeight: "900",
-    color: "#94A3B8",
+    color: "#3B82F6",
     letterSpacing: 0.8,
-    marginBottom: 6,
+  },
+  logsScrollView: {
+    maxHeight: 80,
   },
   logsContent: {
     gap: 6,
     paddingRight: 4,
+    paddingBottom: 4,
   },
-  logBadge: {
-    width: 70,
-    borderRadius: 8,
+  // Small Log Badges - Reduced Size
+  logBadgeSmall: {
+    width: 55,
+    borderRadius: 6,
     overflow: "hidden",
     borderWidth: 1,
     borderColor: "#3B82F6",
@@ -1476,44 +1511,48 @@ const styles = StyleSheet.create({
   },
   logBadgeBGrade: {
     borderColor: "#F59E0B",
-    backgroundColor: "#FFFBEB",
   },
-  logHeader: {
+  logHeaderSmall: {
     backgroundColor: "#3B82F6",
-    paddingVertical: 3,
+    paddingVertical: 2,
     paddingHorizontal: 4,
   },
   logHeaderBGrade: {
     backgroundColor: "#F59E0B",
   },
-  logHeaderText: {
+  logHeaderTextSmall: {
     color: "#fff",
+    fontSize: 8,
+    fontWeight: "900",
+    textAlign: "center",
+  },
+  logBodySmall: {
+    paddingVertical: 4,
+    alignItems: "center",
+    backgroundColor: "#fff",
+  },
+  logQtySmall: {
+    fontSize: 14,
+    fontWeight: "900",
+    color: "#0F172A",
+  },
+  logFooterSmall: {
+    backgroundColor: "#F8FAFC",
+    paddingVertical: 3,
+    paddingHorizontal: 3,
+  },
+  logDateText: {
+    color: "#0F172A",
     fontSize: 7,
     fontWeight: "800",
     textAlign: "center",
   },
-  logBody: {
-    paddingVertical: 6,
-    alignItems: "center",
-  },
-  logQty: {
-    fontSize: 16,
-    fontWeight: "900",
-    color: "#0F172A",
-  },
-  logFooter: {
-    backgroundColor: "#3B82F6",
-    paddingVertical: 2,
-    paddingHorizontal: 4,
-  },
-  logFooterBGrade: {
-    backgroundColor: "#F59E0B",
-  },
-  logFooterText: {
-    color: "#fff",
+  logShiftText: {
+    color: "#64748B",
     fontSize: 6,
-    fontWeight: "600",
+    fontWeight: "700",
     textAlign: "center",
+    textTransform: "uppercase",
   },
   menuBtn: {
     position: "absolute",
