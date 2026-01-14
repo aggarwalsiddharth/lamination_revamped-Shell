@@ -247,54 +247,52 @@ export default function DashboardScreen() {
         const paper1Stock = paperStock.find((p) => p.paper_code === item.paper1_code);
         const paper2Stock = paperStock.find((p) => p.paper_code === item.paper2_code);
 
-        // Only include items with pending quantity
-        if (pending > 0) {
-          const productionItem: ProductionItem = {
-            id: item.id,
+        // Include all items (both completed and pending)
+        const productionItem: ProductionItem = {
+          id: item.id,
+          pi_number: item.pi_number,
+          party_name: partyName,
+          board_category: item.board_category,
+          thickness: item.thickness,
+          size: item.size,
+          finish: item.finish,
+          grade: item.grade,
+          paper1_code: item.paper1_code,
+          paper1_name: paper1Stock?.paper_name || item.paper1_code,
+          paper2_code: item.paper2_code,
+          paper2_name: paper2Stock?.paper_name || item.paper2_code,
+          quantity: item.quantity,
+          produced: produced,
+          pending: pending,
+          paper1_allocated_stock: paper1Stock?.ac_room_stock || 0,
+          paper1_free_stock: paper1Stock?.paper_stock || 0,
+          paper2_allocated_stock: paper2Stock?.ac_room_stock || 0,
+          paper2_free_stock: paper2Stock?.paper_stock || 0,
+        };
+
+        if (!orderMap.has(item.pi_number)) {
+          orderMap.set(item.pi_number, {
             pi_number: item.pi_number,
             party_name: partyName,
-            board_category: item.board_category,
-            thickness: item.thickness,
-            size: item.size,
-            finish: item.finish,
-            grade: item.grade,
-            paper1_code: item.paper1_code,
-            paper1_name: paper1Stock?.paper_name || item.paper1_code,
-            paper2_code: item.paper2_code,
-            paper2_name: paper2Stock?.paper_name || item.paper2_code,
-            quantity: item.quantity,
-            produced: produced,
-            pending: pending,
-            paper1_allocated_stock: paper1Stock?.ac_room_stock || 0,
-            paper1_free_stock: paper1Stock?.paper_stock || 0,
-            paper2_allocated_stock: paper2Stock?.ac_room_stock || 0,
-            paper2_free_stock: paper2Stock?.paper_stock || 0,
-          };
+            items: [],
+            total_quantity: 0,
+            total_produced: 0,
+            total_pending: 0,
+            bagasse_pending: 0,
+            non_bagasse_pending: 0,
+          });
+        }
 
-          if (!orderMap.has(item.pi_number)) {
-            orderMap.set(item.pi_number, {
-              pi_number: item.pi_number,
-              party_name: partyName,
-              items: [],
-              total_quantity: 0,
-              total_produced: 0,
-              total_pending: 0,
-              bagasse_pending: 0,
-              non_bagasse_pending: 0,
-            });
-          }
+        const order = orderMap.get(item.pi_number)!;
+        order.items.push(productionItem);
+        order.total_quantity += item.quantity;
+        order.total_produced += produced;
+        order.total_pending += pending;
 
-          const order = orderMap.get(item.pi_number)!;
-          order.items.push(productionItem);
-          order.total_quantity += item.quantity;
-          order.total_produced += produced;
-          order.total_pending += pending;
-
-          if (item.board_category === "BAGASSE") {
-            order.bagasse_pending += pending;
-          } else {
-            order.non_bagasse_pending += pending;
-          }
+        if (item.board_category === "BAGASSE") {
+          order.bagasse_pending += pending;
+        } else {
+          order.non_bagasse_pending += pending;
         }
       });
 
