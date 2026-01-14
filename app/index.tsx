@@ -838,18 +838,18 @@ export default function DashboardScreen() {
                       <View style={styles.paperCodeSwatch}>
                         {item.paper1_code === item.paper2_code ? (
                           <View style={styles.paperBlock}>
-                            <Text style={styles.paperCodeText}>
+                            <Text style={styles.paperCodeText} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.5}>
                               {item.paper1_code} <Text style={styles.bslText}>(BSL)</Text>
                             </Text>
                           </View>
                         ) : (
                           <View style={styles.dualPaperBlock}>
                             <View style={styles.paper1Block}>
-                              <Text style={styles.paperCodeText}>{item.paper1_code}</Text>
+                              <Text style={styles.paperCodeText} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.5}>{item.paper1_code}</Text>
                             </View>
                             <View style={styles.paperDivider} />
                             <View style={styles.paper2Block}>
-                              <Text style={styles.paperCodeText}>{item.paper2_code}</Text>
+                              <Text style={styles.paperCodeText} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.5}>{item.paper2_code}</Text>
                             </View>
                           </View>
                         )}
@@ -862,7 +862,6 @@ export default function DashboardScreen() {
 
                       {/* Board Details - Full Text, No Abbreviations */}
                       <View style={styles.boardDetailsBlock}>
-                        <Text style={styles.boardDetailsLabel}>BOARD DETAILS</Text>
                         <Text style={styles.boardDetailsValue} numberOfLines={1} adjustsFontSizeToFit>
                           {item.board_category} - {item.thickness}mm - {item.size}
                         </Text>
@@ -1365,23 +1364,17 @@ const styles = StyleSheet.create({
   boardDetailsBlock: {
     backgroundColor: "#F8FAFC",
     borderRadius: 10,
-    padding: 10,
+    padding: 8,
     marginBottom: 8,
     borderWidth: 1,
     borderColor: "#E2E8F0",
-  },
-  boardDetailsLabel: {
-    fontSize: 7,
-    fontWeight: "900",
-    color: "#64748B",
-    letterSpacing: 0.8,
-    marginBottom: 4,
   },
   boardDetailsValue: {
     fontSize: 13,
     fontWeight: "800",
     color: "#0F172A",
     lineHeight: 16,
+    textAlign: "center",
   },
   // Lamination Grid - Grade & Finish
   laminationGrid: {
@@ -1494,10 +1487,11 @@ const styles = StyleSheet.create({
   },
   logsScrollView: {
     maxHeight: 80,
+    width: "100%",
   },
   logsContent: {
     gap: 6,
-    paddingRight: 4,
+    paddingRight: 8,
     paddingBottom: 4,
   },
   // Small Log Badges - Reduced Size
@@ -1538,21 +1532,23 @@ const styles = StyleSheet.create({
   },
   logFooterSmall: {
     backgroundColor: "#F8FAFC",
-    paddingVertical: 3,
-    paddingHorizontal: 3,
+    paddingVertical: 2,
+    paddingHorizontal: 2,
   },
   logDateText: {
     color: "#0F172A",
     fontSize: 7,
     fontWeight: "800",
     textAlign: "center",
+    lineHeight: 8,
   },
   logShiftText: {
     color: "#64748B",
-    fontSize: 6,
+    fontSize: 5.5,
     fontWeight: "700",
     textAlign: "center",
     textTransform: "uppercase",
+    lineHeight: 7,
   },
   menuBtn: {
     position: "absolute",
