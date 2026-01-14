@@ -823,31 +823,22 @@ export default function DashboardScreen() {
                       onPress={() => handleItemPress(item)}
                       activeOpacity={0.7}
                     >
-                      {/* Category Corner Badge */}
-                      <View style={[
-                        styles.categoryCornerBadge,
-                        item.board_category === "BAGASSE" && styles.categoryCornerBadgeBagasse,
-                      ]}>
-                        <Text style={styles.categoryCornerText}>
-                          {item.board_category === "BAGASSE" ? "BAG" : item.board_category.substring(0, 3)}
-                        </Text>
-                      </View>
-
-                      {/* Paper Code Swatch - Visual Anchor */}
+                      {/* Paper Code Swatch - High Contrast Visual Anchor */}
                       <View style={styles.paperCodeSwatch}>
                         {item.paper1_code === item.paper2_code ? (
-                          <View style={styles.singlePaperBlock}>
-                            <Text style={styles.paperCodeLarge}>{item.paper1_code}</Text>
-                            <Text style={styles.paperCodeSublabel}>BSL</Text>
+                          <View style={styles.paperBlock}>
+                            <Text style={styles.paperCodeText}>
+                              {item.paper1_code} <Text style={styles.bslText}>(BSL)</Text>
+                            </Text>
                           </View>
                         ) : (
                           <View style={styles.dualPaperBlock}>
                             <View style={styles.paper1Block}>
-                              <Text style={styles.paperCodeSmall}>{item.paper1_code}</Text>
+                              <Text style={styles.paperCodeText}>{item.paper1_code}</Text>
                             </View>
                             <View style={styles.paperDivider} />
                             <View style={styles.paper2Block}>
-                              <Text style={styles.paperCodeSmall}>{item.paper2_code}</Text>
+                              <Text style={styles.paperCodeText}>{item.paper2_code}</Text>
                             </View>
                           </View>
                         )}
@@ -858,57 +849,37 @@ export default function DashboardScreen() {
                         {paperNames}
                       </Text>
 
-                      {/* Technical Details Grid - Scannable Blocks */}
-                      <View style={styles.techGrid}>
-                        <View style={styles.techBlock}>
-                          <Text style={styles.techValue}>{item.thickness}</Text>
-                          <Text style={styles.techLabel}>mm</Text>
-                        </View>
-                        <View style={styles.techBlock}>
-                          <Text style={styles.techValue}>{item.size.split('x')[0]}</Text>
-                          <Text style={styles.techLabel}>x{item.size.split('x')[1] || item.size.split('X')[1]}</Text>
-                        </View>
-                        <View style={styles.techBlock}>
-                          <Text style={styles.techValue}>{item.grade}</Text>
-                          <Text style={styles.techLabel}>Grade</Text>
-                        </View>
-                        <View style={styles.techBlock}>
-                          <Text style={styles.techValue}>{item.finish.substring(0, 4)}</Text>
-                          <Text style={styles.techLabel}>Finish</Text>
-                        </View>
-                      </View>
-
-                      {/* AC Room Stock - Isolated Blue Box */}
-                      <View style={styles.acStockBox}>
-                        <Text style={styles.acStockLabel}>AC ROOM</Text>
-                        <View style={styles.acStockValues}>
-                          <Text style={styles.acStockNumber}>
-                            {item.paper1_allocated_stock.toLocaleString()}
+                      {/* Top 3 Critical Info Grid */}
+                      <View style={styles.criticalGrid}>
+                        <View style={styles.criticalBlock}>
+                          <Text style={styles.criticalValue}>
+                            {item.board_category === "BAGASSE" ? "BAG" : item.board_category.substring(0, 3)}
                           </Text>
-                          {item.paper1_code !== item.paper2_code && (
-                            <>
-                              <Text style={styles.acStockDivider}>/</Text>
-                              <Text style={styles.acStockNumber}>
-                                {item.paper2_allocated_stock.toLocaleString()}
-                              </Text>
-                            </>
-                          )}
+                          <Text style={styles.criticalSubvalue}>({item.thickness}mm)</Text>
+                          <Text style={styles.criticalLabel}>Board</Text>
+                        </View>
+                        <View style={styles.criticalBlock}>
+                          <Text style={styles.criticalValue}>
+                            {item.grade === "BLISTER" ? "BL" : item.grade}
+                          </Text>
+                          <Text style={styles.criticalLabel}>Grade</Text>
+                        </View>
+                        <View style={styles.criticalBlock}>
+                          <Text style={styles.criticalValue}>
+                            {item.finish.length > 4 ? item.finish.substring(0, 4).toUpperCase() : item.finish.toUpperCase()}
+                          </Text>
+                          <Text style={styles.criticalLabel}>Finish</Text>
                         </View>
                       </View>
 
-                      {/* Free Stock - Green Indicator */}
-                      <View style={styles.freeStockRow}>
-                        <View style={styles.freeStockIndicator} />
-                        <Text style={styles.freeStockLabel}>Available</Text>
-                        <Text style={styles.freeStockValue}>
-                          {item.paper1_free_stock.toLocaleString()}
-                          {item.paper1_code !== item.paper2_code &&
-                            ` / ${item.paper2_free_stock.toLocaleString()}`}
-                        </Text>
+                      {/* Size Display */}
+                      <View style={styles.sizeDisplay}>
+                        <Text style={styles.sizeLabel}>SIZE</Text>
+                        <Text style={styles.sizeValue}>{item.size}</Text>
                       </View>
 
-                      {/* Production Progress - Large Industrial Numbers */}
-                      <View style={styles.productionBlock}>
+                      {/* Production Progress */}
+                      <View style={styles.productionSection}>
                         <Text style={styles.productionLabel}>PRODUCTION</Text>
                         <View style={styles.productionNumbers}>
                           <Text style={[
@@ -923,10 +894,9 @@ export default function DashboardScreen() {
                             {item.quantity.toLocaleString()}
                           </Text>
                         </View>
-                        {/* Progress Bar */}
-                        <View style={styles.progressBarBg}>
+                        <View style={styles.progressBar}>
                           <View style={[
-                            styles.progressBarFill,
+                            styles.progressFill,
                             {
                               width: `${Math.min((item.produced / item.quantity) * 100, 100)}%`,
                               backgroundColor: isCompleted ? "#10B981" : isPartial ? "#FACC15" : "#EF4444",
@@ -935,14 +905,14 @@ export default function DashboardScreen() {
                         </View>
                       </View>
 
-                      {/* Production Logs Badges - Compact */}
+                      {/* Production Logs - Horizontally Scrollable */}
                       {itemLogs.length > 0 && (
-                        <View style={styles.logsSection}>
-                          <Text style={styles.logsSectionLabel}>LOGS</Text>
+                        <View style={styles.logsContainer}>
+                          <Text style={styles.logsLabel}>LOGS</Text>
                           <ScrollView
                             horizontal
                             showsHorizontalScrollIndicator={false}
-                            contentContainerStyle={styles.logsScrollContent}
+                            contentContainerStyle={styles.logsContent}
                           >
                             {itemLogs.map((log) => {
                               const formattedDate = new Date(log.production_date).toLocaleDateString("en-GB", {
@@ -953,21 +923,36 @@ export default function DashboardScreen() {
                                 <TouchableOpacity
                                   key={log.id}
                                   style={[
-                                    styles.logBadgeCompact,
-                                    log.grade === "C" && styles.logBadgeCompactBGrade,
+                                    styles.logBadge,
+                                    log.grade === "C" && styles.logBadgeBGrade,
                                   ]}
                                   onPress={() => handleEditLog(item, log)}
                                   activeOpacity={0.7}
                                 >
-                                  <Text style={styles.logBadgeCompactPress}>
-                                    {log.grade === "C" ? "B" : `P${log.press_number}`}
-                                  </Text>
-                                  <Text style={styles.logBadgeCompactQty}>
-                                    {log.total}
-                                  </Text>
-                                  <Text style={styles.logBadgeCompactDate}>
-                                    {formattedDate.split(' ')[0]}
-                                  </Text>
+                                  <View style={[
+                                    styles.logHeader,
+                                    log.grade === "C" && styles.logHeaderBGrade,
+                                  ]}>
+                                    <Text style={styles.logHeaderText}>
+                                      {log.grade === "C" ? "B-GRADE" : `Press-${log.press_number}`}
+                                    </Text>
+                                  </View>
+                                  <View style={styles.logBody}>
+                                    <Text style={[
+                                      styles.logQty,
+                                      log.grade === "C" && { color: "#B45309" },
+                                    ]}>
+                                      {log.total}
+                                    </Text>
+                                  </View>
+                                  <View style={[
+                                    styles.logFooter,
+                                    log.grade === "C" && styles.logFooterBGrade,
+                                  ]}>
+                                    <Text style={styles.logFooterText}>
+                                      {formattedDate} • {log.shift.toUpperCase()}
+                                    </Text>
+                                  </View>
                                 </TouchableOpacity>
                               );
                             })}
@@ -1292,72 +1277,41 @@ const styles = StyleSheet.create({
     gap: 10,
   },
   itemCard: {
-    width: 220,
+    width: 235,
     backgroundColor: "#fff",
     borderRadius: 14,
     padding: 14,
     borderWidth: 3,
     borderColor: "#E2E8F0",
-    position: "relative",
     shadowColor: "#000",
     shadowOffset: { width: 0, height: 2 },
     shadowOpacity: 0.08,
     shadowRadius: 4,
     elevation: 2,
   },
-  // Category Corner Badge
-  categoryCornerBadge: {
-    position: "absolute",
-    top: 0,
-    right: 0,
-    backgroundColor: "#3B82F6",
-    paddingHorizontal: 8,
-    paddingVertical: 4,
-    borderTopRightRadius: 11,
-    borderBottomLeftRadius: 8,
-  },
-  categoryCornerBadgeBagasse: {
-    backgroundColor: "#10B981",
-  },
-  categoryCornerText: {
-    fontSize: 9,
-    fontWeight: "900",
-    color: "#fff",
-    letterSpacing: 0.5,
-  },
-  // Paper Code Swatch - Visual Anchor
+  // Paper Code Swatch - High Contrast
   paperCodeSwatch: {
     marginBottom: 8,
-    marginTop: 4,
   },
-  singlePaperBlock: {
+  paperBlock: {
     backgroundColor: "#0F172A",
     borderRadius: 10,
-    padding: 10,
+    paddingVertical: 10,
+    paddingHorizontal: 12,
+    height: 44,
+    justifyContent: "center",
     alignItems: "center",
-  },
-  paperCodeLarge: {
-    fontSize: 18,
-    fontWeight: "900",
-    color: "#fff",
-    letterSpacing: 0.5,
-  },
-  paperCodeSublabel: {
-    fontSize: 9,
-    fontWeight: "700",
-    color: "#94A3B8",
-    marginTop: 2,
   },
   dualPaperBlock: {
     flexDirection: "row",
     borderRadius: 10,
     overflow: "hidden",
+    height: 44,
   },
   paper1Block: {
     flex: 1,
     backgroundColor: "#1E293B",
-    paddingVertical: 8,
-    paddingHorizontal: 6,
+    justifyContent: "center",
     alignItems: "center",
   },
   paperDivider: {
@@ -1367,15 +1321,19 @@ const styles = StyleSheet.create({
   paper2Block: {
     flex: 1,
     backgroundColor: "#334155",
-    paddingVertical: 8,
-    paddingHorizontal: 6,
+    justifyContent: "center",
     alignItems: "center",
   },
-  paperCodeSmall: {
-    fontSize: 13,
+  paperCodeText: {
+    fontSize: 16,
     fontWeight: "900",
     color: "#fff",
-    letterSpacing: 0.3,
+    letterSpacing: 0.5,
+  },
+  bslText: {
+    fontSize: 12,
+    fontWeight: "700",
+    color: "#94A3B8",
   },
   paperNamesSubtle: {
     fontSize: 9,
@@ -1384,98 +1342,67 @@ const styles = StyleSheet.create({
     marginBottom: 10,
     textAlign: "center",
   },
-  // Technical Details Grid - Scannable
-  techGrid: {
+  // Critical Info Grid (Top 3)
+  criticalGrid: {
     flexDirection: "row",
-    gap: 6,
+    gap: 8,
     marginBottom: 10,
   },
-  techBlock: {
+  criticalBlock: {
     flex: 1,
     backgroundColor: "#F8FAFC",
-    borderRadius: 8,
-    paddingVertical: 6,
-    paddingHorizontal: 4,
+    borderRadius: 10,
+    paddingVertical: 8,
+    paddingHorizontal: 6,
     alignItems: "center",
     borderWidth: 1,
     borderColor: "#E2E8F0",
+    minHeight: 60,
+    justifyContent: "center",
   },
-  techValue: {
-    fontSize: 13,
+  criticalValue: {
+    fontSize: 15,
     fontWeight: "900",
     color: "#0F172A",
-    lineHeight: 14,
+    lineHeight: 16,
   },
-  techLabel: {
-    fontSize: 7,
+  criticalSubvalue: {
+    fontSize: 10,
     fontWeight: "700",
     color: "#64748B",
     marginTop: 2,
-    textTransform: "uppercase",
   },
-  // AC Room Stock - Isolated Blue Box
-  acStockBox: {
-    backgroundColor: "#DBEAFE",
-    borderRadius: 10,
-    padding: 10,
-    marginBottom: 8,
-    borderWidth: 2,
-    borderColor: "#3B82F6",
-  },
-  acStockLabel: {
+  criticalLabel: {
     fontSize: 8,
-    fontWeight: "900",
-    color: "#1E40AF",
-    letterSpacing: 0.8,
-    marginBottom: 4,
-  },
-  acStockValues: {
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "center",
-  },
-  acStockNumber: {
-    fontSize: 20,
-    fontWeight: "900",
-    color: "#1E40AF",
-  },
-  acStockDivider: {
-    fontSize: 16,
     fontWeight: "700",
-    color: "#60A5FA",
-    marginHorizontal: 6,
+    color: "#64748B",
+    marginTop: 4,
+    textTransform: "uppercase",
+    letterSpacing: 0.5,
   },
-  // Free Stock - Green Indicator
-  freeStockRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    backgroundColor: "#F0FDF4",
+  // Size Display
+  sizeDisplay: {
+    backgroundColor: "#F1F5F9",
     borderRadius: 8,
     padding: 8,
     marginBottom: 10,
-    borderWidth: 1,
-    borderColor: "#BBF7D0",
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
   },
-  freeStockIndicator: {
-    width: 8,
-    height: 8,
-    borderRadius: 4,
-    backgroundColor: "#10B981",
-    marginRight: 6,
-  },
-  freeStockLabel: {
+  sizeLabel: {
     fontSize: 8,
-    fontWeight: "700",
-    color: "#15803D",
-    flex: 1,
-  },
-  freeStockValue: {
-    fontSize: 12,
     fontWeight: "900",
-    color: "#15803D",
+    color: "#64748B",
+    letterSpacing: 0.8,
   },
-  // Production Block - Industrial Numbers
-  productionBlock: {
+  sizeValue: {
+    fontSize: 16,
+    fontWeight: "900",
+    color: "#0F172A",
+  },
+  // Production Section
+  productionSection: {
     backgroundColor: "#F8FAFC",
     borderRadius: 10,
     padding: 10,
@@ -1497,76 +1424,96 @@ const styles = StyleSheet.create({
     marginBottom: 6,
   },
   productionDone: {
-    fontSize: 24,
+    fontSize: 26,
     fontWeight: "900",
     color: "#0F172A",
   },
   productionSlash: {
-    fontSize: 18,
+    fontSize: 20,
     fontWeight: "700",
     color: "#94A3B8",
     marginHorizontal: 4,
   },
   productionTotal: {
-    fontSize: 16,
+    fontSize: 18,
     fontWeight: "700",
     color: "#64748B",
   },
-  progressBarBg: {
+  progressBar: {
     height: 6,
     backgroundColor: "#E2E8F0",
     borderRadius: 3,
     overflow: "hidden",
   },
-  progressBarFill: {
+  progressFill: {
     height: "100%",
     borderRadius: 3,
   },
-  // Production Logs - Compact
-  logsSection: {
+  // Production Logs - Horizontally Scrollable
+  logsContainer: {
     borderTopWidth: 1,
     borderTopColor: "#E2E8F0",
     paddingTop: 8,
   },
-  logsSectionLabel: {
-    fontSize: 7,
+  logsLabel: {
+    fontSize: 8,
     fontWeight: "900",
     color: "#94A3B8",
     letterSpacing: 0.8,
     marginBottom: 6,
   },
-  logsScrollContent: {
+  logsContent: {
     gap: 6,
+    paddingRight: 4,
   },
-  logBadgeCompact: {
-    width: 50,
-    backgroundColor: "#DBEAFE",
+  logBadge: {
+    width: 70,
     borderRadius: 8,
-    padding: 6,
-    alignItems: "center",
-    borderWidth: 2,
+    overflow: "hidden",
+    borderWidth: 1,
     borderColor: "#3B82F6",
+    backgroundColor: "#fff",
   },
-  logBadgeCompactBGrade: {
-    backgroundColor: "#FEF3C7",
+  logBadgeBGrade: {
     borderColor: "#F59E0B",
+    backgroundColor: "#FFFBEB",
   },
-  logBadgeCompactPress: {
-    fontSize: 9,
-    fontWeight: "900",
-    color: "#1E40AF",
-    marginBottom: 2,
+  logHeader: {
+    backgroundColor: "#3B82F6",
+    paddingVertical: 3,
+    paddingHorizontal: 4,
   },
-  logBadgeCompactQty: {
-    fontSize: 14,
+  logHeaderBGrade: {
+    backgroundColor: "#F59E0B",
+  },
+  logHeaderText: {
+    color: "#fff",
+    fontSize: 7,
+    fontWeight: "800",
+    textAlign: "center",
+  },
+  logBody: {
+    paddingVertical: 6,
+    alignItems: "center",
+  },
+  logQty: {
+    fontSize: 16,
     fontWeight: "900",
     color: "#0F172A",
-    marginBottom: 2,
   },
-  logBadgeCompactDate: {
-    fontSize: 7,
-    fontWeight: "700",
-    color: "#64748B",
+  logFooter: {
+    backgroundColor: "#3B82F6",
+    paddingVertical: 2,
+    paddingHorizontal: 4,
+  },
+  logFooterBGrade: {
+    backgroundColor: "#F59E0B",
+  },
+  logFooterText: {
+    color: "#fff",
+    fontSize: 6,
+    fontWeight: "600",
+    textAlign: "center",
   },
   menuBtn: {
     position: "absolute",
