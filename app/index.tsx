@@ -736,47 +736,48 @@ export default function DashboardScreen() {
 
               return (
               <View key={order.pi_number} style={styles.orderCard}>
-                {/* Order Header */}
+                {/* Order Header - Industrial Clean Design */}
                 <TouchableOpacity
-                  style={styles.orderHeader}
+                  style={styles.orderHeaderIndustrial}
                   onPress={() => toggleOrderExpansion(order.pi_number)}
                   activeOpacity={0.7}
                 >
-                  <View style={styles.orderInfo}>
-                    <View style={styles.orderHeaderRow}>
-                      <Text style={styles.orderNumber}>{order.pi_number}</Text>
-                      <View style={styles.progressBadge}>
-                        <Text style={styles.progressBadgeText}>
-                          {Math.round(progress)}%
-                        </Text>
-                      </View>
-                      {productionLogs[order.pi_number] && productionLogs[order.pi_number].length > 0 && (
-                        <View style={styles.logsBadge}>
-                          <Ionicons name="list" size={10} color="#6366F1" />
-                          <Text style={styles.logsBadgeText}>
-                            {productionLogs[order.pi_number].length}
-                          </Text>
+                  <View style={styles.orderHeaderLeft}>
+                    <View style={styles.orderNumberBlock}>
+                      <Text style={styles.orderNumberIndustrial}>{order.pi_number}</Text>
+                      <View style={styles.orderMetrics}>
+                        <View style={styles.metricChip}>
+                          <Text style={styles.metricChipText}>{Math.round(progress)}%</Text>
                         </View>
-                      )}
+                        {productionLogs[order.pi_number] && productionLogs[order.pi_number].length > 0 && (
+                          <View style={styles.metricChip}>
+                            <Ionicons name="receipt-outline" size={9} color="#64748B" />
+                            <Text style={styles.metricChipText}>
+                              {productionLogs[order.pi_number].length}
+                            </Text>
+                          </View>
+                        )}
+                      </View>
                     </View>
-                    <Text style={styles.orderParty} numberOfLines={1}>
+                    <Text style={styles.orderPartyIndustrial} numberOfLines={1}>
                       {order.party_name}
                     </Text>
                   </View>
-                  <View style={styles.orderStats}>
-                    <View style={styles.orderStatItem}>
-                      <Text style={styles.orderStatValue}>
-                        {order.total_produced.toLocaleString()} / {order.total_quantity.toLocaleString()}
+                  <View style={styles.orderHeaderRight}>
+                    <View style={styles.orderQtyBlock}>
+                      <Text style={styles.orderQtyValue}>
+                        {order.total_produced.toLocaleString()}
                       </Text>
-                      <Text style={styles.orderStatLabel}>done / total</Text>
+                      <Text style={styles.orderQtySeparator}>/</Text>
+                      <Text style={styles.orderQtyTotal}>
+                        {order.total_quantity.toLocaleString()}
+                      </Text>
                     </View>
-                    <TouchableOpacity style={styles.expandIcon}>
-                      <Ionicons
-                        name={expandedOrders.has(order.pi_number) ? "chevron-up" : "chevron-down"}
-                        size={20}
-                        color="#64748B"
-                      />
-                    </TouchableOpacity>
+                    <Ionicons
+                      name={expandedOrders.has(order.pi_number) ? "chevron-up-circle" : "chevron-down-circle"}
+                      size={20}
+                      color="#475569"
+                    />
                   </View>
                 </TouchableOpacity>
 
@@ -913,7 +914,7 @@ export default function DashboardScreen() {
                         </View>
                       </View>
 
-                      {/* Production Logs - Expandable Section */}
+                      {/* Production Logs - Expandable Section with Fixed Horizontal Scroll */}
                       {itemLogs.length > 0 && (
                         <View style={styles.logsExpandableSection}>
                           <TouchableOpacity
@@ -933,46 +934,49 @@ export default function DashboardScreen() {
 
                           {expandedItemLogs.has(item.id) && (
                             <ScrollView
-                              horizontal
+                              horizontal={true}
                               showsHorizontalScrollIndicator={true}
+                              scrollEnabled={true}
+                              nestedScrollEnabled={true}
                               style={styles.logsScrollView}
-                              contentContainerStyle={styles.logsContent}
                             >
-                              {itemLogs.map((log) => {
-                                const formattedDate = new Date(log.production_date).toLocaleDateString("en-GB", {
-                                  day: "2-digit",
-                                  month: "short",
-                                });
-                                return (
-                                  <TouchableOpacity
-                                    key={log.id}
-                                    style={[
-                                      styles.logBadgeSmall,
-                                      log.grade === "C" && styles.logBadgeBGrade,
-                                    ]}
-                                    onPress={() => handleEditLog(item, log)}
-                                    activeOpacity={0.7}
-                                  >
-                                    <View style={[
-                                      styles.logHeaderSmall,
-                                      log.grade === "C" && styles.logHeaderBGrade,
-                                    ]}>
-                                      <Text style={styles.logHeaderTextSmall}>
-                                        P{log.press_number}
-                                      </Text>
-                                    </View>
-                                    <View style={styles.logBodySmall}>
-                                      <Text style={styles.logQtySmall}>
-                                        {log.total}
-                                      </Text>
-                                    </View>
-                                    <View style={styles.logFooterSmall}>
-                                      <Text style={styles.logDateText}>{formattedDate}</Text>
-                                      <Text style={styles.logShiftText}>{log.shift}</Text>
-                                    </View>
-                                  </TouchableOpacity>
-                                );
-                              })}
+                              <View style={styles.logsContentRow}>
+                                {itemLogs.map((log) => {
+                                  const formattedDate = new Date(log.production_date).toLocaleDateString("en-GB", {
+                                    day: "2-digit",
+                                    month: "short",
+                                  });
+                                  return (
+                                    <TouchableOpacity
+                                      key={log.id}
+                                      style={[
+                                        styles.logBadgeSmall,
+                                        log.grade === "C" && styles.logBadgeBGrade,
+                                      ]}
+                                      onPress={() => handleEditLog(item, log)}
+                                      activeOpacity={0.7}
+                                    >
+                                      <View style={[
+                                        styles.logHeaderSmall,
+                                        log.grade === "C" && styles.logHeaderBGrade,
+                                      ]}>
+                                        <Text style={styles.logHeaderTextSmall}>
+                                          P{log.press_number}
+                                        </Text>
+                                      </View>
+                                      <View style={styles.logBodySmall}>
+                                        <Text style={styles.logQtySmall}>
+                                          {log.total}
+                                        </Text>
+                                      </View>
+                                      <View style={styles.logFooterSmall}>
+                                        <Text style={styles.logDateText}>{formattedDate}</Text>
+                                        <Text style={styles.logShiftText}>{log.shift}</Text>
+                                      </View>
+                                    </TouchableOpacity>
+                                  );
+                                })}
+                              </View>
                             </ScrollView>
                           )}
                         </View>
@@ -1206,89 +1210,85 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: "#E2E8F0",
   },
-  orderHeader: {
+  // Industrial Order Header Design
+  orderHeaderIndustrial: {
     flexDirection: "row",
     justifyContent: "space-between",
     alignItems: "center",
-    paddingBottom: 10,
-    borderBottomWidth: 1,
-    borderBottomColor: "#F1F5F9",
+    paddingVertical: 10,
+    paddingHorizontal: 12,
+    borderBottomWidth: 2,
+    borderBottomColor: "#E2E8F0",
     marginBottom: 10,
+    backgroundColor: "#F8FAFC",
+    marginHorizontal: -12,
+    marginTop: -12,
+    borderTopLeftRadius: 14,
+    borderTopRightRadius: 14,
   },
-  orderInfo: {
+  orderHeaderLeft: {
     flex: 1,
+    gap: 4,
   },
-  orderHeaderRow: {
+  orderNumberBlock: {
     flexDirection: "row",
     alignItems: "center",
     gap: 8,
-    marginBottom: 2,
-    flexWrap: "wrap",
   },
-  orderNumber: {
-    fontSize: 15,
-    fontWeight: "800",
+  orderNumberIndustrial: {
+    fontSize: 16,
+    fontWeight: "900",
     color: "#0F172A",
+    letterSpacing: 0.5,
   },
-  progressBadge: {
-    backgroundColor: "#DBEAFE",
-    paddingHorizontal: 8,
-    paddingVertical: 2,
-    borderRadius: 6,
+  orderMetrics: {
+    flexDirection: "row",
+    gap: 4,
   },
-  progressBadgeText: {
-    fontSize: 10,
-    fontWeight: "800",
-    color: "#1E40AF",
-  },
-  logsBadge: {
+  metricChip: {
     flexDirection: "row",
     alignItems: "center",
-    gap: 4,
-    backgroundColor: "#EEF2FF",
+    gap: 2,
+    backgroundColor: "#E2E8F0",
     paddingHorizontal: 6,
     paddingVertical: 2,
-    borderRadius: 6,
+    borderRadius: 4,
   },
-  logsBadgeText: {
-    fontSize: 9,
-    fontWeight: "700",
-    color: "#6366F1",
-  },
-  expandIcon: {
-    padding: 4,
-    marginLeft: 8,
-  },
-  orderParty: {
-    fontSize: 11,
+  metricChipText: {
+    fontSize: 8,
+    fontWeight: "800",
     color: "#64748B",
-    fontWeight: "500",
-    marginTop: 1,
   },
-  orderStats: {
+  orderPartyIndustrial: {
+    fontSize: 10,
+    color: "#64748B",
+    fontWeight: "600",
+    letterSpacing: 0.2,
+  },
+  orderHeaderRight: {
     flexDirection: "row",
     alignItems: "center",
-    gap: 10,
+    gap: 8,
   },
-  orderStatItem: {
-    backgroundColor: "#F8FAFC",
-    paddingHorizontal: 10,
-    paddingVertical: 4,
-    borderRadius: 8,
-    alignItems: "center",
-    borderWidth: 1,
-    borderColor: "#E2E8F0",
+  orderQtyBlock: {
+    flexDirection: "row",
+    alignItems: "baseline",
+    gap: 2,
   },
-  orderStatValue: {
-    fontSize: 14,
-    fontWeight: "800",
+  orderQtyValue: {
+    fontSize: 16,
+    fontWeight: "900",
     color: "#0F172A",
   },
-  orderStatLabel: {
-    fontSize: 9,
-    fontWeight: "600",
+  orderQtySeparator: {
+    fontSize: 14,
+    fontWeight: "700",
     color: "#94A3B8",
-    marginTop: -2,
+  },
+  orderQtyTotal: {
+    fontSize: 14,
+    fontWeight: "700",
+    color: "#64748B",
   },
   itemsList: {
     paddingVertical: 2,
@@ -1296,7 +1296,7 @@ const styles = StyleSheet.create({
   },
   itemCard: {
     width: 235,
-    backgroundColor: "#fff",
+    backgroundColor: "#F8FAFC",
     borderRadius: 14,
     padding: 14,
     borderWidth: 3,
@@ -1487,9 +1487,9 @@ const styles = StyleSheet.create({
   },
   logsScrollView: {
     maxHeight: 80,
-    width: "100%",
   },
-  logsContent: {
+  logsContentRow: {
+    flexDirection: "row",
     gap: 6,
     paddingRight: 8,
     paddingBottom: 4,
