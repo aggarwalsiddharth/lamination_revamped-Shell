@@ -75,9 +75,9 @@ type ViewMode = "by-paper" | "by-order";
 
 export default function PaperPlanningScreen() {
   // State
-  const [plannedViewMode, setPlannedViewMode] = useState<ViewMode>("by-paper");
+  const [plannedViewMode, setPlannedViewMode] = useState<ViewMode>("by-order");
   const [availableViewMode, setAvailableViewMode] =
-    useState<ViewMode>("by-paper");
+    useState<ViewMode>("by-order");
   const [paperGroups, setPaperGroups] = useState<PaperGroup[]>([]);
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
@@ -623,6 +623,40 @@ export default function PaperPlanningScreen() {
     }
   };
 
+  const handleReorderOrders = async (newOrders: typeof plannedByOrder) => {
+    // Background sync - update priority_index for all requirements in each order
+    try {
+      const updates: { id: string; priority_index: number }[] = [];
+
+      newOrders.forEach((order, orderIndex) => {
+        order.papers.forEach((paper) => {
+          paper.requirements.forEach((req) => {
+            if (req.db_id) {
+              updates.push({
+                id: req.db_id,
+                priority_index: orderIndex,
+              });
+            }
+          });
+        });
+      });
+
+      await Promise.all(
+        updates.map((upd) =>
+          supabase
+            .from("paper_production_plan")
+            .update({ priority_index: upd.priority_index })
+            .eq("id", upd.id)
+        )
+      );
+
+      await fetchData();
+    } catch (error) {
+      console.error("Error reordering orders:", error);
+      await fetchData(); // Revert on error
+    }
+  };
+
   const updateSheetQty = async (
     paper_code: string,
     db_id: string,
@@ -709,9 +743,11 @@ export default function PaperPlanningScreen() {
         {
           pi_number: string;
           party_name: string;
+          priority_index: number;
           papers: Array<{
             paper_code: string;
             paper_name: string;
+            ac_room_stock: number;
             requirements: Requirement[];
             total_sheets: number;
           }>;
@@ -726,11 +762,20 @@ export default function PaperPlanningScreen() {
               plannedOrderMap.set(req.pi_number, {
                 pi_number: req.pi_number,
                 party_name: req.party_name,
+                priority_index: req.priority_index ?? 999,
                 papers: [],
               });
             }
 
             const order = plannedOrderMap.get(req.pi_number)!;
+            // Update priority_index to minimum (highest priority) among requirements
+            if (
+              req.priority_index !== undefined &&
+              req.priority_index < order.priority_index
+            ) {
+              order.priority_index = req.priority_index;
+            }
+
             let paper = order.papers.find(
               (p) => p.paper_code === group.paper_code
             );
@@ -739,6 +784,7 @@ export default function PaperPlanningScreen() {
               paper = {
                 paper_code: group.paper_code,
                 paper_name: group.paper_name,
+                ac_room_stock: group.ac_room_stock,
                 requirements: [],
                 total_sheets: 0,
               };
@@ -750,7 +796,10 @@ export default function PaperPlanningScreen() {
           });
       });
 
-      const plannedOrders = Array.from(plannedOrderMap.values());
+      // Sort orders by priority_index
+      const plannedOrders = Array.from(plannedOrderMap.values()).sort(
+        (a, b) => a.priority_index - b.priority_index
+      );
 
       // GROUP BY ORDER - Available
       const availableOrderMap = new Map<
@@ -761,6 +810,7 @@ export default function PaperPlanningScreen() {
           papers: Array<{
             paper_code: string;
             paper_name: string;
+            ac_room_stock: number;
             requirements: Requirement[];
             total_sheets: number;
           }>;
@@ -797,6 +847,7 @@ export default function PaperPlanningScreen() {
               paper = {
                 paper_code: group.paper_code,
                 paper_name: group.paper_name,
+                ac_room_stock: group.ac_room_stock,
                 requirements: [],
                 total_sheets: 0,
               };
@@ -1030,16 +1081,29 @@ export default function PaperPlanningScreen() {
                 <Text style={styles.emptyStateText}>No orders planned yet</Text>
               </View>
             ) : (
-              plannedByOrder.map((order) => (
-                <OrderGroupCard
-                  key={order.pi_number}
-                  order={order}
-                  type="planned"
-                  onRemove={handleRemoveFromPlan}
-                  onUpdateQty={updateSheetQty}
-                  onRemoveEntireOrder={handleRemoveEntireOrder}
-                />
-              ))
+              <DraggableFlatList
+                data={plannedByOrder}
+                onDragEnd={({ data }) => handleReorderOrders(data)}
+                keyExtractor={(item) => item.pi_number}
+                scrollEnabled={false}
+                renderItem={({
+                  item: order,
+                  drag,
+                  isActive,
+                }: RenderItemParams<(typeof plannedByOrder)[0]>) => (
+                  <ScaleDecorator>
+                    <OrderGroupCard
+                      order={order}
+                      type="planned"
+                      onRemove={handleRemoveFromPlan}
+                      onUpdateQty={updateSheetQty}
+                      onRemoveEntireOrder={handleRemoveEntireOrder}
+                      onDrag={drag}
+                      isActive={isActive}
+                    />
+                  </ScaleDecorator>
+                )}
+              />
             )}
           </View>
 
@@ -1392,9 +1456,11 @@ interface OrderGroupCardProps {
   order: {
     pi_number: string;
     party_name: string;
+    priority_index?: number;
     papers: Array<{
       paper_code: string;
       paper_name: string;
+      ac_room_stock: number;
       requirements: Requirement[];
       total_sheets: number;
     }>;
@@ -1410,6 +1476,8 @@ interface OrderGroupCardProps {
   ) => void;
   onAddEntireOrder?: (order: any) => void;
   onRemoveEntireOrder?: (order: any) => void;
+  onDrag?: () => void;
+  isActive?: boolean;
 }
 
 function OrderGroupCard({
@@ -1420,6 +1488,8 @@ function OrderGroupCard({
   onUpdateQty,
   onAddEntireOrder,
   onRemoveEntireOrder,
+  onDrag,
+  isActive,
 }: OrderGroupCardProps) {
   // Flatten all requirements across papers
   const allRequirements = order.papers.flatMap((paper) =>
@@ -1427,13 +1497,25 @@ function OrderGroupCard({
       ...req,
       paper_code: paper.paper_code,
       paper_name: paper.paper_name,
+      ac_room_stock: paper.ac_room_stock,
     }))
   );
 
   return (
-    <View style={[styles.card, type === "planned" && styles.plannedCard]}>
+    <View
+      style={[
+        styles.card,
+        type === "planned" && styles.plannedCard,
+        isActive && styles.orderCardDragging,
+      ]}
+    >
       {/* Compact Order Header */}
       <View style={styles.orderCardHeaderCompact}>
+        {type === "planned" && onDrag && (
+          <TouchableOpacity onLongPress={onDrag} style={styles.orderDragHandle}>
+            <Ionicons name="reorder-three" size={20} color="#94A3B8" />
+          </TouchableOpacity>
+        )}
         <View style={styles.orderHeaderInfoCompact}>
           <Text style={styles.orderNumberCompact}>{order.pi_number}</Text>
           <Text style={styles.orderPartyCompact} numberOfLines={1}>
@@ -1476,7 +1558,7 @@ function OrderGroupCard({
         showsHorizontalScrollIndicator={false}
         contentContainerStyle={styles.orderRequirementsList}
       >
-        {allRequirements.map((req) => (
+        {allRequirements.map((req: any) => (
           <View
             key={req.id}
             style={[
@@ -1484,24 +1566,42 @@ function OrderGroupCard({
               type === "planned" && styles.orderReqCardPlanned,
             ]}
           >
-            {/* Paper Badge */}
-            <View style={styles.orderReqPaperBadge}>
-              <Text style={styles.orderReqPaperCode}>{req.paper_code}</Text>
+            {/* Paper Code - now prominent */}
+            <View style={styles.orderReqHeader}>
+              <Text style={styles.orderReqPaperCodeMain}>{req.paper_code}</Text>
+              <View style={styles.orderReqCategoryBadge}>
+                <Text style={styles.orderReqCategoryText}>
+                  {req.board_category}
+                </Text>
+              </View>
             </View>
 
             {/* Specs */}
             <View style={styles.orderReqContent}>
               <View style={styles.orderReqRow}>
-                <Text style={styles.orderReqSpec}>{req.board_category}</Text>
+                <Text style={styles.orderReqDetail}>
+                  {req.thickness}mm • {req.size}
+                </Text>
                 <View style={styles.orderReqFinishBadge}>
                   <Text style={styles.orderReqFinishText}>
                     {req.finish.toUpperCase()}
                   </Text>
                 </View>
               </View>
-              <Text style={styles.orderReqDetail}>
-                {req.thickness}mm • {req.size}
-              </Text>
+              {/* AC Room Stock */}
+              <View style={styles.orderReqStockRow}>
+                <Text style={styles.orderReqStockLabel}>AC Stock:</Text>
+                <Text
+                  style={[
+                    styles.orderReqStockValue,
+                    req.ac_room_stock < req.sheets_needed && {
+                      color: "#EF4444",
+                    },
+                  ]}
+                >
+                  {req.ac_room_stock.toLocaleString()}
+                </Text>
+              </View>
             </View>
 
             {/* Footer Actions */}
@@ -2068,6 +2168,58 @@ const styles = StyleSheet.create({
     fontSize: 13,
     fontWeight: "800",
     color: "#3B82F6",
+  },
+  // New styles for Order Req Card with paper code prominent
+  orderReqHeader: {
+    flexDirection: "row",
+    justifyContent: "space-between",
+    alignItems: "center",
+    marginBottom: 6,
+  },
+  orderReqPaperCodeMain: {
+    fontSize: 13,
+    fontWeight: "800",
+    color: "#0F172A",
+  },
+  orderReqCategoryBadge: {
+    backgroundColor: "#3B82F6",
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    borderRadius: 4,
+  },
+  orderReqCategoryText: {
+    fontSize: 8,
+    fontWeight: "800",
+    color: "#fff",
+  },
+  orderReqStockRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 4,
+    marginTop: 2,
+  },
+  orderReqStockLabel: {
+    fontSize: 9,
+    fontWeight: "600",
+    color: "#94A3B8",
+  },
+  orderReqStockValue: {
+    fontSize: 10,
+    fontWeight: "700",
+    color: "#0F172A",
+  },
+  orderDragHandle: {
+    padding: 4,
+    marginRight: 8,
+  },
+  orderCardDragging: {
+    opacity: 0.9,
+    transform: [{ scale: 1.02 }],
+    shadowColor: "#000",
+    shadowOffset: { width: 0, height: 8 },
+    shadowOpacity: 0.15,
+    shadowRadius: 16,
+    elevation: 8,
   },
   // Completed Section Styles
   completedSection: {

@@ -334,7 +334,15 @@ export default function HistoryScreen() {
                 </tr>
               </thead>
               <tbody>
-                ${logs
+                ${[...logs]
+                  .sort((a, b) => {
+                    // Sort by machine (press_number) first
+                    if (a.press_number !== b.press_number) {
+                      return a.press_number - b.press_number;
+                    }
+                    // Then by time (created_at)
+                    return new Date(a.created_at).getTime() - new Date(b.created_at).getTime();
+                  })
                   .map((log) => {
                     const gradeClass =
                       log.grade === "A"
@@ -343,16 +351,21 @@ export default function HistoryScreen() {
                         ? "grade-b"
                         : "grade-other";
                     const gradeLabel =
-                      log.grade === "C" ? "B-GRADE" : `${log.grade} GRADE`;
+                      log.grade === "C" ? "B-GRADE" : `${log.board_category} ${log.grade}`;
                     const timeStr = new Date(log.created_at).toLocaleTimeString(
                       [],
                       { hour: "2-digit", minute: "2-digit" }
                     );
+                    // Paper codes: show as BSL if same, otherwise slash separated
+                    const paperDisplay =
+                      log.paper1_code === log.paper2_code
+                        ? `${log.paper1_code} (BSL)`
+                        : `${log.paper1_code} / ${log.paper2_code}`;
                     return `
                     <tr>
                       <td>${timeStr} (${log.shift})</td>
                       <td class="pi-cell">${log.pi_number}</td>
-                      <td>${log.paper1_code}/${log.paper2_code} • ${log.thickness}mm • ${log.finish}</td>
+                      <td>${paperDisplay} • ${log.thickness}mm • ${log.finish}</td>
                       <td><span class="badge-grade ${gradeClass}">${gradeLabel}</span></td>
                       <td>Press-${log.press_number}</td>
                       <td class="qty-cell">${log.total}</td>
