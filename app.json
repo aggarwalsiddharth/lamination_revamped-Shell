@@ -1,7 +1,7 @@
 {
   "expo": {
-    "name": "lamination_new@Shell",
-    "slug": "laminationATShell",
+    "name": "Lamination V2@Shell",
+    "slug": "laminationV2ATShell",
     "version": "1.0.0",
     "orientation": "landscape",
     "icon": "./assets/images/icon.png",
@@ -20,7 +20,7 @@
       },
       "edgeToEdgeEnabled": true,
       "predictiveBackGestureEnabled": false,
-      "package": "com.aggarwal.siddharth1.laminationATShell"
+      "package": "com.aggarwal.siddharth1.laminationV2ATShell"
     },
     "web": {
       "output": "static",
@@ -39,6 +39,24 @@
             "backgroundColor": "#000000"
           }
         }
+      ],
+      [
+        "expo-build-properties",
+        {
+          "android": {
+            "manifestQueries": {
+              "package": [
+                "com.whatsapp"
+              ]
+            }
+          }
+        }
+      ],
+      [
+        "expo-audio",
+        {
+          "microphonePermission": "Allow $(PRODUCT_NAME) to access your microphone to record voice remarks."
+        }
       ]
     ],
     "experiments": {
@@ -48,8 +66,9 @@
     "extra": {
       "router": {},
       "eas": {
-        "projectId": "85776a46-06e2-4af2-a6f5-a92ccfd08a4c"
+        "projectId": "f51abdbc-422c-4ed8-986f-1cb78d1fe914"
       }
-    }
+    },
+    "owner": "aggarwal.siddharth1"
   }
 }

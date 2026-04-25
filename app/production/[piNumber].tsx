@@ -303,6 +303,7 @@ export default function ProductionEntryScreen() {
             p_production_date: dateStr,
             p_shift: shift,
             p_party_name: piData?.["party_name_&_address"] || "WAREHOUSE STOCK",
+            p_pi_item_id: selectedItem.id,
           });
         }
         if (bQtyInt > 0) {
@@ -320,6 +321,7 @@ export default function ProductionEntryScreen() {
             p_production_date: dateStr,
             p_shift: shift,
             p_party_name: piData?.["party_name_&_address"] || "WAREHOUSE STOCK",
+            p_pi_item_id: selectedItem.id,
           });
         }
       }

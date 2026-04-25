@@ -13,21 +13,25 @@ import {
 } from "react-native";
 import { supabase } from "../lib/supabase";
 
+type ProductionPayload = {
+  board_category: string;
+  thickness: string;
+  size: string;
+  finish: string;
+  grade: string;
+  paper1_code: string;
+  paper2_code: string;
+  pressNo: number;
+  prodQty: string;
+  bGradeQty: string;
+  approved_by?: string;
+};
+
 interface StockProductionModalProps {
   visible: boolean;
   onClose: () => void;
-  onSave: (data: {
-    board_category: string;
-    thickness: string;
-    size: string;
-    finish: string;
-    grade: string;
-    paper1_code: string;
-    paper2_code: string;
-    pressNo: number;
-    prodQty: string;
-    bGradeQty: string;
-  }) => void;
+  onSave: (data: ProductionPayload) => void;
+  onSaveToStock?: (data: ProductionPayload) => void;
   isSubmitting: boolean;
   piNumber?: string; // If provided, it's for an order; otherwise it's for stock
 }
@@ -45,6 +49,7 @@ function StockProductionModal({
   visible,
   onClose,
   onSave,
+  onSaveToStock,
   isSubmitting,
   piNumber,
 }: StockProductionModalProps) {
@@ -61,6 +66,7 @@ function StockProductionModal({
   const [prodQty, setProdQty] = useState("");
   const [bGradeQty, setBGradeQty] = useState("");
   const [paperSearch, setPaperSearch] = useState("");
+  const [approvedBy, setApprovedBy] = useState("");
   const [loadingOptions, setLoadingOptions] = useState(true);
   const [options, setOptions] = useState<DropdownOptions>({
     boardCategories: [],
@@ -126,6 +132,7 @@ function StockProductionModal({
       setProdQty("");
       setBGradeQty("");
       setPaperSearch("");
+      setApprovedBy("");
       fetchDropdownOptions();
     }
   }, [visible, fetchDropdownOptions]);
@@ -139,7 +146,7 @@ function StockProductionModal({
   const canProceedStep1 = boardCategory && thickness && size && finish && grade;
   const canProceedStep2 = paper1Code && (isBSL || paper2Code);
   const canSubmit =
-    pressNo !== null && (parseInt(prodQty) > 0 || parseInt(bGradeQty) > 0);
+    pressNo !== null && (parseInt(prodQty) > 0 || parseInt(bGradeQty) > 0) && (!piNumber || approvedBy);
 
   const handleNext = () => {
     if (step === 1 && canProceedStep1) {
@@ -164,7 +171,7 @@ function StockProductionModal({
       return;
     }
 
-    onSave({
+    const payload = {
       board_category: boardCategory,
       thickness,
       size,
@@ -175,7 +182,44 @@ function StockProductionModal({
       pressNo: pressNo!,
       prodQty: prodQty || "0",
       bGradeQty: bGradeQty || "0",
-    });
+      ...(piNumber && approvedBy ? { approved_by: approvedBy } : {}),
+    };
+
+    const totalQty = parseInt(payload.prodQty) + parseInt(payload.bGradeQty);
+    const summary = `${totalQty} sheets\n\n${boardCategory} ${thickness}mm ${size}\n${finish} / ${grade}\nPaper: ${paper1Code}${!isBSL ? ` / ${paper2Code}` : " (BSL)"}\nPress: P${pressNo}`;
+
+    if (piNumber) {
+      Alert.alert(
+        "Where to add production?",
+        summary,
+        [
+          { text: "Cancel", style: "cancel" },
+          {
+            text: "ADD TO STOCK",
+            style: "destructive",
+            onPress: () => onSaveToStock?.(payload),
+          },
+          {
+            text: `ADD TO ${piNumber}`,
+            style: "default",
+            onPress: () => onSave(payload),
+          },
+        ]
+      );
+    } else {
+      Alert.alert(
+        "Confirm Production Entry",
+        `Add ${summary} to General Stock?`,
+        [
+          { text: "Cancel", style: "cancel" },
+          {
+            text: "Add to Stock",
+            style: "default",
+            onPress: () => onSave(payload),
+          },
+        ]
+      );
+    }
   };
 
   const selectPaper = useCallback(
@@ -630,6 +674,34 @@ function StockProductionModal({
                     />
                   </View>
                 </View>
+
+                {/* Approved By - only for extra items */}
+                {piNumber && (
+                  <View style={styles.fieldGroup}>
+                    <Text style={styles.fieldLabel}>APPROVED BY</Text>
+                    <View style={styles.optionGrid}>
+                      {["Siddharth", "Sales", "Party"].map((name) => (
+                        <TouchableOpacity
+                          key={name}
+                          style={[
+                            styles.optionButtonSmall,
+                            approvedBy === name && styles.optionButtonActive,
+                          ]}
+                          onPress={() => setApprovedBy(approvedBy === name ? "" : name)}
+                        >
+                          <Text
+                            style={[
+                              styles.optionButtonText,
+                              approvedBy === name && styles.optionButtonTextActive,
+                            ]}
+                          >
+                            {name}
+                          </Text>
+                        </TouchableOpacity>
+                      ))}
+                    </View>
+                  </View>
+                )}
               </View>
             )}
           </ScrollView>

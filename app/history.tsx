@@ -7,6 +7,7 @@ import {
   ActivityIndicator,
   Alert,
   FlatList,
+  Linking,
   SafeAreaView,
   StyleSheet,
   Text,
@@ -182,15 +183,15 @@ export default function HistoryScreen() {
     // Calculate Summary Data
     const summary = logs.reduce(
       (acc, log) => {
-        const pressKey = `p${log.press_number}`;
-        if (!acc[pressKey]) acc[pressKey] = { good: 0, bGrade: 0 };
-
-        if (log.grade === "C") {
-          acc[pressKey].bGrade += log.total;
-          acc.totalBGrade += log.total;
-        } else {
-          acc[pressKey].good += log.total;
-          acc.totalGood += log.total;
+        const pressKey = `p${log.press_number}` as "p1" | "p2" | "p3" | "p4";
+        if (acc[pressKey]) {
+          if (log.grade === "C") {
+            acc[pressKey].bGrade += log.total;
+            acc.totalBGrade += log.total;
+          } else {
+            acc[pressKey].good += log.total;
+            acc.totalGood += log.total;
+          }
         }
         return acc;
       },
@@ -391,6 +392,295 @@ export default function HistoryScreen() {
     }
   };
 
+  const shortenParty = (raw: string): string => {
+    if (!raw) return "";
+    // Strip address after newline
+    const beforeNewline = raw.split("\n")[0].trim();
+    // If short enough, use as-is
+    if (beforeNewline.length <= 25) return beforeNewline;
+    // Otherwise first 3 words
+    return beforeNewline.split(/\s+/).slice(0, 3).join(" ");
+  };
+
+  const shareOnWhatsApp = async () => {
+    try {
+      const dateStr = selectedDate.toISOString().split("T")[0];
+      const dateLabel = selectedDate.toLocaleDateString("en-IN", {
+        day: "2-digit",
+        month: "short",
+        year: "numeric",
+      });
+
+      // Fetch full day's logs (all shifts, all presses)
+      const { data: dayLogs, error } = await supabase
+        .from("det_production_data_duplicate")
+        .select("*")
+        .eq("production_date", dateStr)
+        .order("created_at", { ascending: false });
+
+      if (error) throw error;
+      if (!dayLogs || dayLogs.length === 0) {
+        Alert.alert("No Data", "No production logs found for this date.");
+        return;
+      }
+
+      // Exclude press 0 (stock entries) from all calculations
+      const allLogs = (dayLogs as ProductionLog[]).filter(
+        (l) => l.press_number !== 0
+      );
+
+      // ── Fetch yesterday's and month's data for comparison ──
+      const yesterday = new Date(selectedDate);
+      yesterday.setDate(yesterday.getDate() - 1);
+      const yesterdayStr = yesterday.toISOString().split("T")[0];
+
+      // First day of selected month
+      const monthStart = new Date(
+        selectedDate.getFullYear(),
+        selectedDate.getMonth(),
+        1
+      )
+        .toISOString()
+        .split("T")[0];
+
+      const [{ data: yesterdayLogs }, { data: monthLogs }] = await Promise.all([
+        supabase
+          .from("det_production_data_duplicate")
+          .select("total, grade, press_number")
+          .eq("production_date", yesterdayStr),
+        supabase
+          .from("det_production_data_duplicate")
+          .select("total, grade, production_date, press_number")
+          .gte("production_date", monthStart)
+          .lte("production_date", dateStr),
+      ]);
+
+      // Yesterday totals (exclude press 0)
+      let ydayGood = 0;
+      let ydayBGrade = 0;
+      if (yesterdayLogs) {
+        for (const l of yesterdayLogs) {
+          if (l.press_number === 0) continue;
+          if (l.grade === "C") ydayBGrade += l.total;
+          else ydayGood += l.total;
+        }
+      }
+      const ydayTotal = ydayGood + ydayBGrade;
+
+      // Month average (per day) — exclude press 0 and days with zero production
+      let monthGood = 0;
+      let monthBGrade = 0;
+      const monthDayTotals: Record<string, number> = {};
+      if (monthLogs) {
+        for (const l of monthLogs) {
+          if (l.press_number === 0) continue;
+          if (!monthDayTotals[l.production_date]) monthDayTotals[l.production_date] = 0;
+          monthDayTotals[l.production_date] += l.total;
+          if (l.grade === "C") monthBGrade += l.total;
+          else monthGood += l.total;
+        }
+      }
+      // Only count days with actual production > 0
+      const productiveDays = Object.values(monthDayTotals).filter((t) => t > 0).length;
+      const monthTotal = monthGood + monthBGrade;
+      const numDays = productiveDays || 1;
+      const monthAvgTotal = Math.round(monthTotal / numDays);
+      const monthQualityPct =
+        monthTotal > 0
+          ? ((monthGood / monthTotal) * 100).toFixed(1)
+          : "0";
+
+      // ── Shift-wise breakdown ──
+      const shiftMap: Record<string, { good: number; bGrade: number }> = {};
+      for (const log of allLogs) {
+        if (!shiftMap[log.shift]) shiftMap[log.shift] = { good: 0, bGrade: 0 };
+        if (log.grade === "C") shiftMap[log.shift].bGrade += log.total;
+        else shiftMap[log.shift].good += log.total;
+      }
+
+      // ── Press-wise breakdown with shift sub-breakdown ──
+      const pressShiftMap: Record<
+        number,
+        Record<string, { good: number; bGrade: number }>
+      > = {};
+      for (const log of allLogs) {
+        if (!pressShiftMap[log.press_number])
+          pressShiftMap[log.press_number] = {};
+        if (!pressShiftMap[log.press_number][log.shift])
+          pressShiftMap[log.press_number][log.shift] = { good: 0, bGrade: 0 };
+        if (log.grade === "C")
+          pressShiftMap[log.press_number][log.shift].bGrade += log.total;
+        else pressShiftMap[log.press_number][log.shift].good += log.total;
+      }
+
+      // ── Order-wise breakdown ──
+      const orderMap: Record<
+        string,
+        { party: string; produced: number; bGrade: number }
+      > = {};
+      for (const log of allLogs) {
+        if (!orderMap[log.pi_number])
+          orderMap[log.pi_number] = {
+            party: log.party_name || "",
+            produced: 0,
+            bGrade: 0,
+          };
+        if (log.grade === "C") orderMap[log.pi_number].bGrade += log.total;
+        else orderMap[log.pi_number].produced += log.total;
+      }
+
+      // Fetch order totals for completion %
+      const piNumbers = Object.keys(orderMap);
+      const { data: piItems } = await supabase
+        .from("pi_items")
+        .select("pi_number, quantity")
+        .in("pi_number", piNumbers);
+
+      // Group by pi_number → total ordered qty
+      const piOrderedQty: Record<string, number> = {};
+      if (piItems) {
+        for (const item of piItems) {
+          piOrderedQty[item.pi_number] =
+            (piOrderedQty[item.pi_number] || 0) + item.quantity;
+        }
+      }
+
+      // Also fetch total produced (all time, not just today) for each PI — exclude press 0
+      const { data: allProdData } = await supabase
+        .from("det_production_data_duplicate")
+        .select("pi_number, total, grade, press_number")
+        .in("pi_number", piNumbers);
+
+      const piTotalProduced: Record<string, number> = {};
+      if (allProdData) {
+        for (const log of allProdData) {
+          if (log.grade !== "C" && log.press_number !== 0) {
+            piTotalProduced[log.pi_number] =
+              (piTotalProduced[log.pi_number] || 0) + log.total;
+          }
+        }
+      }
+
+      // ── Grand totals ──
+      let grandGood = 0;
+      let grandBGrade = 0;
+      for (const log of allLogs) {
+        if (log.grade === "C") grandBGrade += log.total;
+        else grandGood += log.total;
+      }
+      const grandTotal = grandGood + grandBGrade;
+      const todayQualityPct =
+        grandTotal > 0
+          ? ((grandGood / grandTotal) * 100).toFixed(1)
+          : "0";
+
+      // ── Build message ──
+      let msg = `*LAMINATION PRODUCTION REPORT*\n`;
+      msg += `*${dateLabel}*\n`;
+      msg += `━━━━━━━━━━━━━━━━━━━━━\n\n`;
+
+      // Shift summary
+      msg += `*SHIFT SUMMARY*\n`;
+      const shifts = Object.keys(shiftMap).sort();
+      for (const shift of shifts) {
+        const s = shiftMap[shift];
+        const total = s.good + s.bGrade;
+        msg += `▸ ${shift}: *${total}* pcs (${s.good} good`;
+        if (s.bGrade > 0) msg += `, ${s.bGrade} B-grade`;
+        msg += `)\n`;
+      }
+      msg += `\n`;
+
+      // Press summary with shift breakdown
+      msg += `*PRESS SUMMARY*\n`;
+      const presses = Object.keys(pressShiftMap)
+        .map(Number)
+        .sort((a, b) => a - b);
+      for (const press of presses) {
+        const shiftData = pressShiftMap[press];
+        let pressGood = 0;
+        let pressBGrade = 0;
+        for (const s of Object.values(shiftData)) {
+          pressGood += s.good;
+          pressBGrade += s.bGrade;
+        }
+        const pressTotal = pressGood + pressBGrade;
+        const quality =
+          pressTotal > 0 ? ((pressGood / pressTotal) * 100).toFixed(0) : "0";
+        msg += `▸ Press ${press}: *${pressTotal}* pcs (${quality}% quality)\n`;
+        // Shift sub-breakdown
+        const shiftKeys = Object.keys(shiftData).sort();
+        for (const shift of shiftKeys) {
+          const sd = shiftData[shift];
+          const shiftTotal = sd.good + sd.bGrade;
+          msg += `   ${shift}: ${shiftTotal} pcs`;
+          if (sd.bGrade > 0) msg += ` (${sd.bGrade} B-grade)`;
+          msg += `\n`;
+        }
+      }
+      msg += `\n`;
+
+      // Grand total
+      msg += `*TOTAL OUTPUT: ${grandTotal}* pcs\n`;
+      msg += `Good: ${grandGood} | B-Grade: ${grandBGrade} | Quality: ${todayQualityPct}%\n\n`;
+
+      // ── Comparison section ──
+      msg += `*vs YESTERDAY / MONTH AVG*\n`;
+      const todayVsYday =
+        ydayTotal > 0
+          ? ((grandTotal - ydayTotal) / ydayTotal) * 100
+          : 0;
+      const todayVsMonth =
+        monthAvgTotal > 0
+          ? ((grandTotal - monthAvgTotal) / monthAvgTotal) * 100
+          : 0;
+      const ydayQualityPct =
+        ydayTotal > 0
+          ? ((ydayGood / ydayTotal) * 100).toFixed(1)
+          : "-";
+      const arrow = (diff: number) =>
+        diff > 0 ? `▲${diff.toFixed(0)}%` : diff < 0 ? `▼${Math.abs(diff).toFixed(0)}%` : "—";
+
+      msg += `▸ Yesterday: ${ydayTotal} pcs (${ydayQualityPct}% quality) ${arrow(todayVsYday)}\n`;
+      msg += `▸ Month avg: ${monthAvgTotal} pcs/day (${monthQualityPct}% quality) ${arrow(todayVsMonth)}\n`;
+      msg += `▸ Month total: ${monthTotal} pcs in ${productiveDays} days\n\n`;
+
+      // Order completion — completed first, then by descending %
+      msg += `*ORDER STATUS (today's PIs)*\n`;
+      const piWithPct = piNumbers.map((pi) => {
+        const ordered = piOrderedQty[pi] || 0;
+        const totalProd = piTotalProduced[pi] || 0;
+        const pct = ordered > 0 ? Math.min((totalProd / ordered) * 100, 100) : 0;
+        return { pi, pct };
+      });
+      piWithPct.sort((a, b) => b.pct - a.pct);
+
+      for (const { pi, pct } of piWithPct) {
+        const o = orderMap[pi];
+        const todayTotal2 = o.produced + o.bGrade;
+        const bar = pct >= 100 ? "✅" : pct >= 75 ? "🟢" : pct >= 50 ? "🟡" : "🔴";
+        const partyShort = shortenParty(o.party);
+        msg += `${bar} ${pi}`;
+        if (partyShort) msg += ` · ${partyShort}`;
+        msg += `\n   Today: ${todayTotal2} | Overall: ${pct.toFixed(0)}% done\n`;
+      }
+
+      msg += `\n━━━━━━━━━━━━━━━━━━━━━\n`;
+      msg += `_Sent from Production Control System_`;
+
+      const url = `whatsapp://send?text=${encodeURIComponent(msg)}`;
+      const supported = await Linking.canOpenURL(url);
+      if (supported) {
+        await Linking.openURL(url);
+      } else {
+        Alert.alert("WhatsApp Not Installed", "Please install WhatsApp to share reports.");
+      }
+    } catch (e) {
+      console.error(e);
+      Alert.alert("Error", "Could not generate WhatsApp report.");
+    }
+  };
+
   return (
     <SafeAreaView style={styles.container}>
       <Stack.Screen options={{ title: "Production History" }} />
@@ -496,15 +786,27 @@ export default function HistoryScreen() {
           </View>
         </View>
 
-        <TouchableOpacity style={styles.downloadBtn} onPress={generatePdf}>
-          <MaterialIcons
-            name="file-download"
-            size={18}
-            color="white"
-            style={{ marginRight: 6 }}
-          />
-          <Text style={styles.downloadText}>Download PDF Report</Text>
-        </TouchableOpacity>
+        <View style={styles.actionRow}>
+          <TouchableOpacity style={styles.downloadBtn} onPress={generatePdf}>
+            <MaterialIcons
+              name="file-download"
+              size={18}
+              color="white"
+              style={{ marginRight: 6 }}
+            />
+            <Text style={styles.downloadText}>PDF Report</Text>
+          </TouchableOpacity>
+
+          <TouchableOpacity style={styles.whatsappBtn} onPress={shareOnWhatsApp}>
+            <Ionicons
+              name="logo-whatsapp"
+              size={18}
+              color="white"
+              style={{ marginRight: 6 }}
+            />
+            <Text style={styles.downloadText}>Share on WhatsApp</Text>
+          </TouchableOpacity>
+        </View>
       </View>
 
       {loading ? (
@@ -596,11 +898,25 @@ const styles = StyleSheet.create({
   segmentBtnActive: { backgroundColor: "#0F172A" },
   segmentText: { fontSize: 12, color: "#64748B", fontWeight: "600" },
   segmentTextActive: { color: "#fff", fontWeight: "700" },
+  actionRow: {
+    flexDirection: "row",
+    gap: 8,
+  },
   downloadBtn: {
+    flex: 1,
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "center",
     backgroundColor: "#6366f1",
+    paddingVertical: 10,
+    borderRadius: 8,
+  },
+  whatsappBtn: {
+    flex: 1,
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "center",
+    backgroundColor: "#25D366",
     paddingVertical: 10,
     borderRadius: 8,
   },

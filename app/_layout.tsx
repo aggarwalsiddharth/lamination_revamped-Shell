@@ -16,7 +16,7 @@ export default function RootLayout() {
         headerShadowVisible: false,
       }}
     >
-      <Stack.Screen name="index" options={{ title: "Production Dashboard" }} />
+      <Stack.Screen name="index" options={{ headerShown: false }} />
       <Stack.Screen
         name="production/[piNumber]"
         options={{ title: "Order Production" }}

@@ -1,11 +1,16 @@
 import { Ionicons } from "@expo/vector-icons";
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { useFocusEffect, useRouter } from "expo-router";
-import React, { useCallback, useMemo, useRef, useState } from "react";
+import * as Haptics from "expo-haptics";
+import { StatusBar } from "expo-status-bar";
+import React, { useCallback, useEffect, useMemo, useState } from "react";
 import {
   ActivityIndicator,
   Alert,
-  Animated,
+  FlatList,
+  Image,
+  LayoutAnimation,
+  Modal,
   RefreshControl,
   SafeAreaView,
   ScrollView,
@@ -13,56 +18,34 @@ import {
   Text,
   TextInput,
   TouchableOpacity,
+  UIManager,
+  Platform,
   View,
 } from "react-native";
+import Svg, { Circle } from "react-native-svg";
+import {
+  ItemWithLogs,
+  OrderItemRow as ItemRow,
+  PRESS_COLORS,
+  ProductionEntry,
+  ProductionItem,
+  T,
+} from "../components/OrderItemRow";
+import PaperPlanningModal from "../components/PaperPlanningModal";
 import ProductionModal from "../components/ProductionModal";
+import RemarkModal from "../components/RemarkModal";
 import StockProductionModal from "../components/StockProductionModal";
 import { supabase } from "../lib/supabase";
 
-type ProductionEntry = {
-  id: number;
-  created_at: string;
-  press_number: number;
-  total: number;
-  grade: string;
-  shift: string;
-  production_date: string;
-  board_category: string;
-  thickness: string;
-  size: string;
-  finish: string;
-  paper1_code: string;
-  paper2_code: string;
-  source?: string;
-};
-
-type ProductionItem = {
-  id: number;
-  pi_number: string;
-  party_name: string;
-  board_category: string;
-  thickness: string;
-  size: string;
-  finish: string;
-  grade: string;
-  paper1_code: string;
-  paper1_name: string;
-  paper2_code: string;
-  paper2_name: string;
-  quantity: number;
-  produced: number;
-  pending: number;
-  paper1_allocated_stock: number;
-  paper1_free_stock: number;
-  paper2_allocated_stock: number;
-  paper2_free_stock: number;
-  board_free_stock: number;
-  board_allocated_stock: number;
-};
+// Enable LayoutAnimation on Android
+if (Platform.OS === "android" && UIManager.setLayoutAnimationEnabledExperimental) {
+  UIManager.setLayoutAnimationEnabledExperimental(true);
+}
 
 type OrderGroup = {
   pi_number: string;
   party_name: string;
+  status: string;
   items: ProductionItem[];
   total_quantity: number;
   total_produced: number;
@@ -74,6 +57,8 @@ type OrderGroup = {
   non_bagasse_produced: number;
   non_bagasse_pending: number;
   papers_in_planning: boolean;
+  has_revised_items: boolean;
+  revised_date: string | null;
 };
 
 type ShiftStats = {
@@ -87,617 +72,7 @@ type ShiftStats = {
   fullDate: string;
 };
 
-type ItemWithLogs = ProductionItem & { itemLogs: ProductionEntry[] };
-
-// Memoized ItemCard component to prevent re-renders
-const ItemCard = React.memo(
-  ({
-    item,
-    isLogsExpanded,
-    onItemPress,
-    onToggleItemLogs,
-    onEditItemLog,
-    onAddFromStock,
-  }: {
-    item: ItemWithLogs;
-    isLogsExpanded: boolean;
-    onItemPress: (item: ProductionItem) => void;
-    onToggleItemLogs: (itemId: number) => void;
-    onEditItemLog: (item: ProductionItem, log: ProductionEntry) => void;
-    onAddFromStock: (item: ProductionItem) => void;
-  }) => {
-    // Create stable callbacks that use the item from props
-    const handlePress = useCallback(() => {
-      onItemPress(item);
-    }, [item, onItemPress]);
-
-    const handleToggleLogs = useCallback(() => {
-      onToggleItemLogs(item.id);
-    }, [item.id, onToggleItemLogs]);
-
-    const handleEditLog = useCallback(
-      (log: ProductionEntry) => {
-        onEditItemLog(item, log);
-      },
-      [item, onEditItemLog]
-    );
-
-    const handleAddFromStock = useCallback(() => {
-      if (item.board_free_stock > 0) {
-        onAddFromStock(item);
-      }
-    }, [item, onAddFromStock]);
-    const paperNames =
-      item.paper1_code === item.paper2_code
-        ? item.paper1_name
-        : `${item.paper1_name} / ${item.paper2_name}`;
-
-    const isCompleted = item.produced >= item.quantity;
-    const isPartial = item.produced > 0 && item.produced < item.quantity;
-
-    return (
-      <TouchableOpacity
-        style={itemCardStyles.itemCard}
-        onPress={handlePress}
-        activeOpacity={0.7}
-      >
-        {/* Paper Code Swatch */}
-        <View style={itemCardStyles.paperCodeSwatch}>
-          {item.paper1_code === item.paper2_code ? (
-            <View style={itemCardStyles.paperBlock}>
-              <Text
-                style={itemCardStyles.paperCodeText}
-                numberOfLines={1}
-                adjustsFontSizeToFit
-                minimumFontScale={0.5}
-              >
-                {item.paper1_code}{" "}
-                <Text style={itemCardStyles.bslText}>(BSL)</Text>
-              </Text>
-            </View>
-          ) : (
-            <View style={itemCardStyles.dualPaperBlock}>
-              <View style={itemCardStyles.paper1Block}>
-                <Text
-                  style={itemCardStyles.paperCodeText}
-                  numberOfLines={1}
-                  adjustsFontSizeToFit
-                  minimumFontScale={0.5}
-                >
-                  {item.paper1_code}
-                </Text>
-              </View>
-              <View style={itemCardStyles.paperDivider} />
-              <View style={itemCardStyles.paper2Block}>
-                <Text
-                  style={itemCardStyles.paperCodeText}
-                  numberOfLines={1}
-                  adjustsFontSizeToFit
-                  minimumFontScale={0.5}
-                >
-                  {item.paper2_code}
-                </Text>
-              </View>
-            </View>
-          )}
-        </View>
-
-        {/* Paper Names */}
-        <Text style={itemCardStyles.paperNamesSubtle} numberOfLines={1}>
-          {paperNames}
-        </Text>
-
-        {/* Board Details */}
-        <View
-          style={[
-            itemCardStyles.boardDetailsBlock,
-            item.board_category !== "BAGASSE" &&
-              itemCardStyles.boardDetailsBlockAlert,
-          ]}
-        >
-          <Text
-            style={[
-              itemCardStyles.boardDetailsValue,
-              item.board_category !== "BAGASSE" &&
-                itemCardStyles.boardDetailsValueAlert,
-            ]}
-            numberOfLines={1}
-            adjustsFontSizeToFit
-          >
-            {item.board_category} - {item.thickness}mm - {item.size}
-          </Text>
-        </View>
-
-        {/* Lamination Grid */}
-        <View style={itemCardStyles.laminationGrid}>
-          <View
-            style={[
-              itemCardStyles.laminationBlock,
-              (item.grade === "A2" || item.grade === "BLISTER") &&
-                itemCardStyles.laminationBlockAlert,
-            ]}
-          >
-            <Text
-              style={[
-                itemCardStyles.laminationValue,
-                (item.grade === "A2" || item.grade === "BLISTER") &&
-                  itemCardStyles.laminationValueAlert,
-              ]}
-              numberOfLines={1}
-              adjustsFontSizeToFit
-            >
-              {item.grade}
-            </Text>
-            <Text
-              style={[
-                itemCardStyles.laminationLabel,
-                (item.grade === "A2" || item.grade === "BLISTER") &&
-                  itemCardStyles.laminationLabelAlert,
-              ]}
-            >
-              GRADE
-            </Text>
-          </View>
-          <View style={itemCardStyles.laminationBlock}>
-            <Text
-              style={itemCardStyles.laminationValue}
-              numberOfLines={1}
-              adjustsFontSizeToFit
-            >
-              {item.finish}
-            </Text>
-            <Text style={itemCardStyles.laminationLabel}>FINISH</Text>
-          </View>
-        </View>
-
-        {/* Production Progress */}
-        <View style={itemCardStyles.productionSectionCompact}>
-          <View style={itemCardStyles.productionHeader}>
-            <Text style={itemCardStyles.productionLabel}>PRODUCTION</Text>
-            <Ionicons name="add-circle" size={18} color="#3B82F6" />
-          </View>
-          <View style={itemCardStyles.productionNumbers}>
-            <Text
-              style={[
-                itemCardStyles.productionDone,
-                isCompleted && { color: "#10B981" },
-                isPartial && { color: "#FACC15" },
-              ]}
-            >
-              {item.produced.toLocaleString()}
-            </Text>
-            <Text style={itemCardStyles.productionSlash}>/</Text>
-            <Text style={itemCardStyles.productionTotal}>
-              {item.quantity.toLocaleString()}
-            </Text>
-          </View>
-          <View style={itemCardStyles.progressBar}>
-            <View
-              style={[
-                itemCardStyles.progressFill,
-                {
-                  width: `${Math.min(
-                    (item.produced / item.quantity) * 100,
-                    100
-                  )}%`,
-                  backgroundColor: isCompleted
-                    ? "#10B981"
-                    : isPartial
-                    ? "#FACC15"
-                    : "#EF4444",
-                },
-              ]}
-            />
-          </View>
-
-          {/* Board Stock Row */}
-          {(item.board_free_stock > 0 || item.board_allocated_stock > 0) && (
-            <View style={itemCardStyles.stockRow}>
-              {item.board_allocated_stock > 0 && (
-                <View style={itemCardStyles.stockBadgeAlloc}>
-                  <Text style={itemCardStyles.stockBadgeLabel}>TOTAL</Text>
-                  <Text style={itemCardStyles.stockBadgeValueAlloc}>
-                    {item.board_allocated_stock + item.board_free_stock}
-                  </Text>
-                </View>
-              )}
-              <TouchableOpacity
-                style={[
-                  itemCardStyles.stockBadgeFree,
-                  item.board_free_stock === 0 &&
-                    itemCardStyles.stockBadgeDisabled,
-                ]}
-                onPress={handleAddFromStock}
-                disabled={item.board_free_stock === 0}
-                activeOpacity={0.7}
-              >
-                <Text style={itemCardStyles.stockBadgeLabel}>FREE</Text>
-                <Text style={itemCardStyles.stockBadgeValueFree}>
-                  {item.board_free_stock}
-                </Text>
-                {item.board_free_stock > 0 && (
-                  <Ionicons name="add-circle" size={12} color="#10B981" />
-                )}
-              </TouchableOpacity>
-            </View>
-          )}
-        </View>
-
-        {/* Production Logs */}
-        {item.itemLogs.length > 0 && (
-          <View style={itemCardStyles.logsExpandableSection}>
-            <TouchableOpacity
-              style={itemCardStyles.logsToggle}
-              onPress={handleToggleLogs}
-              activeOpacity={0.7}
-            >
-              <Text style={itemCardStyles.logsToggleText}>
-                LOGS ({item.itemLogs.length})
-              </Text>
-              <Ionicons
-                name={isLogsExpanded ? "chevron-up" : "chevron-down"}
-                size={16}
-                color="#3B82F6"
-              />
-            </TouchableOpacity>
-
-            {isLogsExpanded && (
-              <ScrollView
-                horizontal={true}
-                showsHorizontalScrollIndicator={true}
-                scrollEnabled={true}
-                nestedScrollEnabled={true}
-                style={itemCardStyles.logsScrollView}
-              >
-                <View style={itemCardStyles.logsContentRow}>
-                  {item.itemLogs.map((log) => {
-                    const formattedDate = new Date(
-                      log.production_date
-                    ).toLocaleDateString("en-GB", {
-                      day: "2-digit",
-                      month: "short",
-                    });
-                    const isFromStock = log.source === "FROM_STOCK";
-                    return (
-                      <TouchableOpacity
-                        key={log.id}
-                        style={[
-                          itemCardStyles.logBadgeSmall,
-                          log.grade === "C" && itemCardStyles.logBadgeBGrade,
-                          isFromStock && itemCardStyles.logBadgeStock,
-                        ]}
-                        onPress={() => handleEditLog(log)}
-                        activeOpacity={0.7}
-                      >
-                        <View
-                          style={[
-                            itemCardStyles.logHeaderSmall,
-                            log.grade === "C" && itemCardStyles.logHeaderBGrade,
-                            isFromStock && itemCardStyles.logHeaderStock,
-                          ]}
-                        >
-                          <Text style={itemCardStyles.logHeaderTextSmall}>
-                            {isFromStock ? "STK" : `P${log.press_number}`}
-                          </Text>
-                        </View>
-                        <View style={itemCardStyles.logBodySmall}>
-                          <Text style={itemCardStyles.logQtySmall}>
-                            {log.total}
-                          </Text>
-                        </View>
-                        <View style={itemCardStyles.logFooterSmall}>
-                          <Text style={itemCardStyles.logDateText}>
-                            {formattedDate}
-                          </Text>
-                          <Text style={itemCardStyles.logShiftText}>
-                            {log.shift}
-                          </Text>
-                        </View>
-                      </TouchableOpacity>
-                    );
-                  })}
-                </View>
-              </ScrollView>
-            )}
-          </View>
-        )}
-      </TouchableOpacity>
-    );
-  }
-);
-
-// Styles for ItemCard - defined outside component to avoid recreation
-const itemCardStyles = StyleSheet.create({
-  itemCard: {
-    width: 235,
-    backgroundColor: "#F8FAFC",
-    borderRadius: 14,
-    padding: 14,
-    borderWidth: 1,
-    borderColor: "#E2E8F0",
-    shadowColor: "#000",
-    shadowOffset: { width: 0, height: 2 },
-    shadowOpacity: 0.08,
-    shadowRadius: 4,
-    elevation: 2,
-  },
-  paperCodeSwatch: { marginBottom: 8 },
-  paperBlock: {
-    backgroundColor: "#0F172A",
-    borderRadius: 10,
-    paddingVertical: 10,
-    paddingHorizontal: 12,
-    height: 44,
-    justifyContent: "center",
-    alignItems: "center",
-  },
-  dualPaperBlock: {
-    flexDirection: "row",
-    borderRadius: 10,
-    overflow: "hidden",
-    height: 44,
-  },
-  paper1Block: {
-    flex: 1,
-    backgroundColor: "#1E293B",
-    justifyContent: "center",
-    alignItems: "center",
-  },
-  paperDivider: { width: 2, backgroundColor: "#fff" },
-  paper2Block: {
-    flex: 1,
-    backgroundColor: "#334155",
-    justifyContent: "center",
-    alignItems: "center",
-  },
-  paperCodeText: {
-    fontSize: 16,
-    fontWeight: "900",
-    color: "#fff",
-    letterSpacing: 0.5,
-  },
-  bslText: { fontSize: 12, fontWeight: "700", color: "#94A3B8" },
-  paperNamesSubtle: {
-    fontSize: 9,
-    fontWeight: "500",
-    color: "#94A3B8",
-    marginBottom: 10,
-    textAlign: "center",
-  },
-  boardDetailsBlock: {
-    backgroundColor: "#F8FAFC",
-    borderRadius: 10,
-    padding: 8,
-    marginBottom: 8,
-    borderWidth: 1,
-    borderColor: "#E2E8F0",
-  },
-  boardDetailsBlockAlert: {
-    backgroundColor: "#FFF7ED",
-    borderColor: "#F97316",
-    borderWidth: 2,
-  },
-  boardDetailsValue: {
-    fontSize: 13,
-    fontWeight: "800",
-    color: "#0F172A",
-    lineHeight: 16,
-    textAlign: "center",
-  },
-  boardDetailsValueAlert: {
-    color: "#EA580C",
-  },
-  laminationGrid: { flexDirection: "row", gap: 8, marginBottom: 8 },
-  laminationBlock: {
-    flex: 1,
-    backgroundColor: "#F8FAFC",
-    borderRadius: 10,
-    paddingVertical: 8,
-    paddingHorizontal: 8,
-    alignItems: "center",
-    borderWidth: 1,
-    borderColor: "#E2E8F0",
-    minHeight: 50,
-    justifyContent: "center",
-  },
-  laminationValue: {
-    fontSize: 13,
-    fontWeight: "900",
-    color: "#0F172A",
-    lineHeight: 14,
-    marginBottom: 4,
-  },
-  laminationLabel: {
-    fontSize: 7,
-    fontWeight: "700",
-    color: "#64748B",
-    textTransform: "uppercase",
-    letterSpacing: 0.5,
-  },
-  // Alert styles for A2 and BLISTER grades
-  laminationBlockAlert: {
-    backgroundColor: "#FEE2E2",
-    borderColor: "#EF4444",
-    borderWidth: 2,
-  },
-  laminationValueAlert: {
-    color: "#DC2626",
-  },
-  laminationLabelAlert: {
-    color: "#DC2626",
-  },
-  productionSectionCompact: {
-    backgroundColor: "#F8FAFC",
-    borderRadius: 10,
-    padding: 8,
-    marginBottom: 8,
-    borderWidth: 1,
-    borderColor: "#E2E8F0",
-  },
-  productionHeader: {
-    flexDirection: "row",
-    justifyContent: "space-between",
-    alignItems: "center",
-    marginBottom: 4,
-  },
-  productionLabel: {
-    fontSize: 7,
-    fontWeight: "900",
-    color: "#64748B",
-    letterSpacing: 0.8,
-  },
-  productionNumbers: {
-    flexDirection: "row",
-    alignItems: "baseline",
-    justifyContent: "center",
-    marginBottom: 4,
-  },
-  productionDone: { fontSize: 20, fontWeight: "900", color: "#0F172A" },
-  productionSlash: {
-    fontSize: 16,
-    fontWeight: "700",
-    color: "#94A3B8",
-    marginHorizontal: 3,
-  },
-  productionTotal: { fontSize: 16, fontWeight: "700", color: "#64748B" },
-  progressBar: {
-    height: 5,
-    backgroundColor: "#E2E8F0",
-    borderRadius: 3,
-    overflow: "hidden",
-  },
-  progressFill: { height: "100%", borderRadius: 3 },
-  stockRow: {
-    flexDirection: "row",
-    gap: 6,
-    marginTop: 8,
-  },
-  stockBadgeAlloc: {
-    flex: 1,
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "center",
-    gap: 4,
-    backgroundColor: "#F1F5F9",
-    borderRadius: 6,
-    paddingVertical: 4,
-    paddingHorizontal: 6,
-    borderWidth: 1,
-    borderColor: "#E2E8F0",
-  },
-  stockBadgeFree: {
-    flex: 1,
-    flexDirection: "row",
-    alignItems: "center",
-    justifyContent: "center",
-    gap: 4,
-    backgroundColor: "#F0FDF4",
-    borderRadius: 6,
-    paddingVertical: 4,
-    paddingHorizontal: 6,
-    borderWidth: 1,
-    borderColor: "#BBF7D0",
-  },
-  stockBadgeDisabled: {
-    backgroundColor: "#F8FAFC",
-    borderColor: "#E2E8F0",
-  },
-  stockBadgeLabel: {
-    fontSize: 7,
-    fontWeight: "800",
-    color: "#64748B",
-    letterSpacing: 0.3,
-  },
-  stockBadgeValueAlloc: {
-    fontSize: 11,
-    fontWeight: "900",
-    color: "#64748B",
-  },
-  stockBadgeValueFree: {
-    fontSize: 11,
-    fontWeight: "900",
-    color: "#10B981",
-  },
-  logsExpandableSection: {
-    borderTopWidth: 1,
-    borderTopColor: "#E2E8F0",
-    paddingTop: 8,
-  },
-  logsToggle: {
-    flexDirection: "row",
-    justifyContent: "space-between",
-    alignItems: "center",
-    backgroundColor: "#F8FAFC",
-    paddingVertical: 8,
-    paddingHorizontal: 10,
-    borderRadius: 8,
-    marginBottom: 8,
-    borderWidth: 1,
-    borderColor: "#3B82F6",
-  },
-  logsToggleText: {
-    fontSize: 9,
-    fontWeight: "900",
-    color: "#3B82F6",
-    letterSpacing: 0.8,
-  },
-  logsScrollView: { maxHeight: 80 },
-  logsContentRow: {
-    flexDirection: "row",
-    gap: 6,
-    paddingRight: 8,
-    paddingBottom: 4,
-  },
-  logBadgeSmall: {
-    width: 55,
-    borderRadius: 6,
-    overflow: "hidden",
-    borderWidth: 1,
-    borderColor: "#3B82F6",
-    backgroundColor: "#fff",
-  },
-  logBadgeBGrade: { borderColor: "#F59E0B" },
-  logBadgeStock: { borderColor: "#8B5CF6" },
-  logHeaderSmall: {
-    backgroundColor: "#3B82F6",
-    paddingVertical: 2,
-    paddingHorizontal: 4,
-  },
-  logHeaderBGrade: { backgroundColor: "#F59E0B" },
-  logHeaderStock: { backgroundColor: "#8B5CF6" },
-  logHeaderTextSmall: {
-    color: "#fff",
-    fontSize: 8,
-    fontWeight: "900",
-    textAlign: "center",
-  },
-  logBodySmall: {
-    paddingVertical: 4,
-    alignItems: "center",
-    backgroundColor: "#fff",
-  },
-  logQtySmall: { fontSize: 14, fontWeight: "900", color: "#0F172A" },
-  logFooterSmall: {
-    backgroundColor: "#F8FAFC",
-    paddingVertical: 2,
-    paddingHorizontal: 2,
-  },
-  logDateText: {
-    color: "#0F172A",
-    fontSize: 7,
-    fontWeight: "800",
-    textAlign: "center",
-    lineHeight: 8,
-  },
-  logShiftText: {
-    color: "#64748B",
-    fontSize: 5.5,
-    fontWeight: "700",
-    textAlign: "center",
-    textTransform: "uppercase",
-    lineHeight: 7,
-  },
-});
+// ────────────────────────────────────────────────────────────────────────────
 
 export default function DashboardScreen() {
   const router = useRouter();
@@ -721,10 +96,7 @@ export default function DashboardScreen() {
   const [productionLogs, setProductionLogs] = useState<
     Record<string, ProductionEntry[]>
   >({});
-  const [expandedOrders, setExpandedOrders] = useState<Set<string>>(new Set());
-  const [expandedItemLogs, setExpandedItemLogs] = useState<Set<number>>(
-    new Set()
-  );
+  // expandedOrders and expandedItemLogs removed — no longer needed with tab-based UI
   const [editingLog, setEditingLog] = useState<{
     id: number;
     pressNo: number;
@@ -740,14 +112,35 @@ export default function DashboardScreen() {
   const [stockProductionPiNumber, setStockProductionPiNumber] = useState<
     string | undefined
   >(undefined);
-  const [headerCollapsed, setHeaderCollapsed] = useState(false);
-  const headerHeight = React.useRef(new Animated.Value(1)).current;
+  const [selectedPI, setSelectedPI] = useState<string | null>(null);
+  const [expandedItems, setExpandedItems] = useState<Set<number>>(new Set());
+  const [urgentOrders, setUrgentOrders] = useState<Set<string>>(new Set());
+  const [remarkEditItem, setRemarkEditItem] = useState<ProductionItem | null>(null);
+  const [paperPlanningOrder, setPaperPlanningOrder] = useState<OrderGroup | null>(null);
 
-  // Filter states
+  // PI view filter states
   const [filterVisible, setFilterVisible] = useState(false);
   const [filterCategory, setFilterCategory] = useState<string | null>(null);
   const [filterGrade, setFilterGrade] = useState<string | null>(null);
   const [filterFinish, setFilterFinish] = useState<string | null>(null);
+
+  // Stock production logs
+  const [stockLogs, setStockLogs] = useState<ProductionEntry[]>([]);
+  const [stockSearch, setStockSearch] = useState("");
+  const [orderSearch, setOrderSearch] = useState("");
+
+  // Global filter view states
+  const [gfStatus, setGfStatus] = useState<string | null>("Production");
+  const [gfCategory, setGfCategory] = useState<string | null>(null);
+  const [gfGrade, setGfGrade] = useState<string | null>(null);
+  const [gfFinish, setGfFinish] = useState<string | null>(null);
+  const [gfThickness, setGfThickness] = useState<string | null>(null);
+  const [gfSize, setGfSize] = useState<string | null>(null);
+  const [gfPaperCode, setGfPaperCode] = useState<string | null>(null);
+  const [gfPartyName, setGfPartyName] = useState<string | null>(null);
+  const [partyPickerVisible, setPartyPickerVisible] = useState(false);
+  const [partySearch, setPartySearch] = useState("");
+  const [gfExpandedItems, setGfExpandedItems] = useState<Set<number>>(new Set());
 
   const getShiftDetails = async () => {
     const now = new Date();
@@ -815,11 +208,11 @@ export default function DashboardScreen() {
     try {
       const { shift, dateStr, fullDate } = await getShiftDetails();
 
-      // Fetch production orders
+      // Fetch production + hold orders
       const { data: piData, error: piError } = await supabase
         .from("pi_data")
-        .select('pi_number, "party_name_&_address"')
-        .eq("status", "Production")
+        .select('pi_number, "party_name_&_address", status, revised_date, is_urgent')
+        .in("status", ["Production", "Hold"])
         .order("created_at", { ascending: false });
 
       if (piError) throw piError;
@@ -913,19 +306,21 @@ export default function DashboardScreen() {
         const partyName = piInfo?.["party_name_&_address"] || "Unknown";
 
         // Calculate produced quantity for this specific item
-        // Must match grade exactly (A vs A2 are different items)
+        // Use pi_item_id for precise matching, fallback to field matching for old logs
         const produced = logs
-          .filter(
-            (l) =>
+          .filter((l) => {
+            if (l.pi_item_id) return l.pi_item_id === item.id && l.grade === item.grade;
+            return (
               l.pi_number === item.pi_number &&
               l.board_category === item.board_category &&
               parseFloat(l.thickness) === parseFloat(item.thickness) &&
               l.size === item.size &&
               l.finish === item.finish &&
-              l.grade === item.grade && // Match grade exactly
+              l.grade === item.grade &&
               l.paper1_code === item.paper1_code &&
               l.paper2_code === item.paper2_code
-          )
+            );
+          })
           .reduce((sum, curr) => sum + curr.total, 0);
 
         const pending = Math.max(0, item.quantity - produced);
@@ -953,8 +348,10 @@ export default function DashboardScreen() {
           grade: item.grade,
           paper1_code: item.paper1_code,
           paper1_name: paper1Stock?.paper_name || item.paper1_code,
+          paper1_url: paper1Stock?.paper_url || "",
           paper2_code: item.paper2_code,
           paper2_name: paper2Stock?.paper_name || item.paper2_code,
+          paper2_url: paper2Stock?.paper_url || "",
           quantity: item.quantity,
           produced: produced,
           pending: pending,
@@ -964,12 +361,16 @@ export default function DashboardScreen() {
           paper2_free_stock: paper2Stock?.paper_stock || 0,
           board_free_stock: boardStockInfo.free,
           board_allocated_stock: boardStockInfo.allocated,
+          remarks: item.remark || undefined,
+          remark_audio_url: item.remark_audio_url || null,
+          is_revised: item.is_revised || false,
         };
 
         if (!orderMap.has(item.pi_number)) {
           orderMap.set(item.pi_number, {
             pi_number: item.pi_number,
             party_name: partyName,
+            status: piInfo?.status || "Production",
             items: [],
             total_quantity: 0,
             total_produced: 0,
@@ -981,11 +382,14 @@ export default function DashboardScreen() {
             non_bagasse_produced: 0,
             non_bagasse_pending: 0,
             papers_in_planning: piNumbersInPlanning.has(item.pi_number),
+            has_revised_items: false,
+            revised_date: piInfo?.revised_date || null,
           });
         }
 
         const order = orderMap.get(item.pi_number)!;
         order.items.push(productionItem);
+        if (item.is_revised) order.has_revised_items = true;
         order.total_quantity += item.quantity;
         order.total_produced += produced;
         order.total_pending += pending;
@@ -1014,6 +418,19 @@ export default function DashboardScreen() {
       });
 
       setOrderGroups(groups);
+
+      // Build urgent orders set from database
+      const urgentSet = new Set<string>();
+      piData?.forEach((p) => {
+        if (p.is_urgent) urgentSet.add(p.pi_number);
+      });
+      setUrgentOrders(urgentSet);
+
+      // Auto-select first PI if none selected (or if selected PI no longer exists)
+      setSelectedPI((prev) => {
+        if (prev && groups.some((g) => g.pi_number === prev)) return prev;
+        return groups.length > 0 ? groups[0].pi_number : null;
+      });
 
       // Fetch production logs for all orders
       if (piNumbers.length > 0) {
@@ -1057,6 +474,23 @@ export default function DashboardScreen() {
     }
   };
 
+  const fetchStockLogs = async () => {
+    try {
+      const { fullDate, shift } = shiftStats;
+      if (!fullDate || !shift) return;
+      const stockPiNumber = `STOCK-${fullDate.replace(/-/g, "")}-${shift}`;
+      const { data, error } = await supabase
+        .from("det_production_data_duplicate")
+        .select("*")
+        .eq("pi_number", stockPiNumber)
+        .order("created_at", { ascending: false });
+      if (error) throw error;
+      setStockLogs((data as ProductionEntry[]) || []);
+    } catch (error) {
+      console.error("Error fetching stock logs:", error);
+    }
+  };
+
   const handleSaveProduction = useCallback(
     async (data: { pressNo: number; prodQty: string; bGradeQty: string }) => {
       if (!selectedItem) return;
@@ -1068,6 +502,9 @@ export default function DashboardScreen() {
       // Store pi_number before clearing state
       const piNumber = selectedItem.pi_number;
       const isEditing = !!editingLog;
+
+      // Remember last used press for smart defaults
+      AsyncStorage.setItem("@last_press", data.pressNo.toString());
 
       setIsSubmitting(true);
       try {
@@ -1104,6 +541,7 @@ export default function DashboardScreen() {
               p_production_date: fullDate,
               p_shift: shift,
               p_party_name: selectedItem.party_name,
+              p_pi_item_id: selectedItem.id,
             });
             if (error) throw error;
           }
@@ -1124,6 +562,7 @@ export default function DashboardScreen() {
               p_production_date: fullDate,
               p_shift: shift,
               p_party_name: selectedItem.party_name,
+              p_pi_item_id: selectedItem.id,
             });
             if (error) throw error;
           }
@@ -1140,7 +579,11 @@ export default function DashboardScreen() {
 
         // Refresh data in background - user can continue working
         fetchDashboardData();
-        fetchProductionLogs(piNumber);
+        if (piNumber.startsWith("STOCK-")) {
+          fetchStockLogs();
+        } else {
+          fetchProductionLogs(piNumber);
+        }
       } catch (error) {
         console.error("Error saving production:", error);
         Alert.alert("Error", "Failed to save. Please try again.");
@@ -1152,6 +595,8 @@ export default function DashboardScreen() {
 
   const handleDeleteProduction = useCallback(async () => {
     if (!editingLog || !selectedItem) return;
+
+    const isStockEntry = selectedItem.pi_number.startsWith("STOCK-");
 
     Alert.alert(
       "Delete Entry",
@@ -1171,40 +616,25 @@ export default function DashboardScreen() {
 
               if (error) throw error;
 
-              // After deleting the production log, check if this pi_item has any remaining production logs
-              // If not, delete the pi_item entry (for extra items that were added dynamically)
-              const { data: remainingLogs } = await supabase
-                .from("det_production_data_duplicate")
-                .select("id")
-                .eq("pi_number", selectedItem.pi_number)
-                .eq("board_category", selectedItem.board_category)
-                .eq("thickness", selectedItem.thickness)
-                .eq("size", selectedItem.size)
-                .eq("finish", selectedItem.finish)
-                .eq("paper1_code", selectedItem.paper1_code)
-                .eq("paper2_code", selectedItem.paper2_code)
-                .limit(1);
+              // For non-stock entries, clean up extra pi_items if no logs remain
+              if (!isStockEntry) {
+                // Check for remaining logs using item ID
+                const { data: remainingLogs } = await supabase
+                  .from("det_production_data_duplicate")
+                  .select("id")
+                  .eq("pi_item_id", selectedItem.id)
+                  .limit(1);
 
-              // If no production logs remain, check if this is an extra item that should be deleted
-              if (!remainingLogs || remainingLogs.length === 0) {
-                // Only delete the pi_item if it was marked as an extra item (is_extra = true)
-                // Original order items must NEVER be deleted
-                const { data: piItem } = await supabase
-                  .from("pi_items")
-                  .select("id, is_extra")
-                  .eq("pi_number", selectedItem.pi_number)
-                  .eq("board_category", selectedItem.board_category)
-                  .eq("thickness", selectedItem.thickness)
-                  .eq("size", selectedItem.size)
-                  .eq("finish", selectedItem.finish)
-                  .eq("grade", selectedItem.grade)
-                  .eq("paper1_code", selectedItem.paper1_code)
-                  .eq("paper2_code", selectedItem.paper2_code)
-                  .maybeSingle();
+                if (!remainingLogs || remainingLogs.length === 0) {
+                  const { data: piItem } = await supabase
+                    .from("pi_items")
+                    .select("id, is_extra")
+                    .eq("id", selectedItem.id)
+                    .maybeSingle();
 
-                // ONLY delete if is_extra is explicitly true - never delete original order items
-                if (piItem && piItem.is_extra === true) {
-                  await supabase.from("pi_items").delete().eq("id", piItem.id);
+                  if (piItem && piItem.is_extra === true) {
+                    await supabase.from("pi_items").delete().eq("id", piItem.id);
+                  }
                 }
               }
 
@@ -1215,6 +645,7 @@ export default function DashboardScreen() {
 
               // Refresh data
               await fetchDashboardData();
+              if (isStockEntry) fetchStockLogs();
             } catch (error) {
               console.error("Error deleting production:", error);
               Alert.alert("Error", "Failed to delete entry");
@@ -1227,30 +658,67 @@ export default function DashboardScreen() {
     );
   }, [editingLog, selectedItem]);
 
-  const toggleOrderExpansion = useCallback(
-    (piNumber: string) => {
-      setExpandedOrders((prev) => {
-        const newExpanded = new Set(prev);
-        if (newExpanded.has(piNumber)) {
-          newExpanded.delete(piNumber);
-        } else {
-          newExpanded.add(piNumber);
-          // Fetch logs if not already loaded
-          if (!productionLogs[piNumber]) {
-            fetchProductionLogs(piNumber);
-          }
-        }
-        return newExpanded;
-      });
-    },
-    [productionLogs]
-  );
-
   useFocusEffect(
     useCallback(() => {
       fetchDashboardData();
     }, [])
   );
+
+  const toggleUrgentOrder = useCallback(async (piNumber: string) => {
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+    const isCurrentlyUrgent = urgentOrders.has(piNumber);
+    // Optimistic update
+    setUrgentOrders(prev => {
+      const next = new Set(prev);
+      if (isCurrentlyUrgent) next.delete(piNumber);
+      else next.add(piNumber);
+      return next;
+    });
+    // Persist to database
+    const { error } = await supabase
+      .from("pi_data")
+      .update({ is_urgent: !isCurrentlyUrgent })
+      .eq("pi_number", piNumber);
+    if (error) {
+      console.error("Error toggling urgent:", error);
+      // Revert on failure
+      setUrgentOrders(prev => {
+        const next = new Set(prev);
+        if (isCurrentlyUrgent) next.add(piNumber);
+        else next.delete(piNumber);
+        return next;
+      });
+    }
+  }, [urgentOrders]);
+
+  const handleSendToReady = useCallback(async (order: OrderGroup) => {
+    Alert.alert(
+      "Mark as Ready",
+      `Move ${order.pi_number} to Ready status? It will be removed from the production queue.`,
+      [
+        { text: "Cancel", style: "cancel" },
+        {
+          text: "Mark Ready",
+          onPress: async () => {
+            try {
+              const { error } = await supabase
+                .from("pi_data")
+                .update({ status: "Ready" })
+                .eq("pi_number", order.pi_number);
+
+              if (error) throw error;
+
+              Alert.alert("Success", `${order.pi_number} moved to Ready!`);
+              fetchDashboardData();
+            } catch (error) {
+              console.error("Error updating status:", error);
+              Alert.alert("Error", "Failed to update order status.");
+            }
+          },
+        },
+      ]
+    );
+  }, []);
 
   const stats = useMemo(() => {
     const bagassePending = orderGroups.reduce(
@@ -1339,13 +807,15 @@ export default function DashboardScreen() {
     const grades = new Set<string>();
     const finishes = new Set<string>();
 
-    orderGroups.forEach((group) => {
-      group.items.forEach((item) => {
-        categories.add(item.board_category);
-        grades.add(item.grade);
-        finishes.add(item.finish);
+    orderGroups
+      .filter((g) => g.status === "Production")
+      .forEach((group) => {
+        group.items.forEach((item) => {
+          if (item.board_category) categories.add(item.board_category);
+          if (item.grade) grades.add(item.grade);
+          if (item.finish) finishes.add(item.finish);
+        });
       });
-    });
 
     return {
       categories: Array.from(categories).sort(),
@@ -1362,8 +832,32 @@ export default function DashboardScreen() {
     setFilterVisible(false);
   }, []);
 
+  const handleSelectTab = useCallback((piNumber: string) => {
+    LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    setSelectedPI(piNumber);
+    setExpandedItems(new Set());
+  }, []);
+
+  // Fetch stock logs when stock tab is selected
+  useEffect(() => {
+    if (selectedPI === "__STOCK__" && shiftStats.fullDate && shiftStats.shift) {
+      fetchStockLogs();
+    }
+  }, [selectedPI, shiftStats.fullDate, shiftStats.shift]);
+
+  const toggleExpandItem = useCallback((id: number) => {
+    LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
+    setExpandedItems(prev => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id);
+      else next.add(id);
+      return next;
+    });
+  }, []);
+
   const handleItemPress = useCallback((item: ProductionItem) => {
-    // Set item and show modal simultaneously - no delays
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
     setSelectedItem(item);
     setEditingLog(null);
     setProductionModalVisible(true);
@@ -1390,6 +884,44 @@ export default function DashboardScreen() {
     setEditingLog(null);
   }, []);
 
+  const handleEditStockLog = useCallback((log: ProductionEntry) => {
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+    // Create a synthetic ProductionItem from the stock log for the ProductionModal
+    const syntheticItem: ProductionItem = {
+      id: log.id,
+      pi_number: log.pi_number || "",
+      party_name: "STOCK",
+      board_category: log.board_category,
+      thickness: log.thickness,
+      size: log.size,
+      finish: log.finish,
+      grade: log.grade,
+      paper1_code: log.paper1_code,
+      paper1_name: "",
+      paper1_url: "",
+      paper2_code: log.paper2_code,
+      paper2_name: "",
+      paper2_url: "",
+      quantity: 0,
+      produced: 0,
+      pending: 0,
+      paper1_allocated_stock: 0,
+      paper1_free_stock: 0,
+      paper2_allocated_stock: 0,
+      paper2_free_stock: 0,
+      board_free_stock: 0,
+      board_allocated_stock: 0,
+    };
+    setSelectedItem(syntheticItem);
+    setEditingLog({
+      id: log.id,
+      pressNo: log.press_number,
+      qty: log.total.toString(),
+      isBGrade: log.grade === "C",
+    });
+    setProductionModalVisible(true);
+  }, []);
+
   const handleOpenStockModal = useCallback((item: ProductionItem) => {
     setStockModalItem(item);
     setStockModalVisible(true);
@@ -1398,6 +930,10 @@ export default function DashboardScreen() {
   const handleCloseStockModal = useCallback(() => {
     setStockModalVisible(false);
     setStockModalItem(null);
+  }, []);
+
+  const handleEditRemark = useCallback((item: ProductionItem) => {
+    setRemarkEditItem(item);
   }, []);
 
   const handleAddFromStock = useCallback(
@@ -1441,6 +977,7 @@ export default function DashboardScreen() {
           p_shift: shift,
           p_party_name: stockModalItem.party_name,
           p_source: "FROM_STOCK",
+          p_pi_item_id: stockModalItem.id,
         });
 
         if (error) throw error;
@@ -1463,18 +1000,6 @@ export default function DashboardScreen() {
     },
     [stockModalItem, shiftStats]
   );
-
-  const toggleItemLogs = useCallback((itemId: number) => {
-    setExpandedItemLogs((prev) => {
-      const newExpanded = new Set(prev);
-      if (newExpanded.has(itemId)) {
-        newExpanded.delete(itemId);
-      } else {
-        newExpanded.add(itemId);
-      }
-      return newExpanded;
-    });
-  }, []);
 
   // Open stock production modal (for stock or extra item)
   const handleOpenStockProductionModal = useCallback((piNumber?: string) => {
@@ -1500,6 +1025,7 @@ export default function DashboardScreen() {
       pressNo: number;
       prodQty: string;
       bGradeQty: string;
+      approved_by?: string;
     }) => {
       const { shift, fullDate } = shiftStats;
       if (!shift || !fullDate) return;
@@ -1516,6 +1042,7 @@ export default function DashboardScreen() {
         const totalQty = goodQty + bGradeQty;
 
         // If this is for an existing order (extra item), create a pi_items entry first
+        let piItemId: number | null = null;
         if (stockProductionPiNumber && totalQty > 0) {
           // Check if this exact item already exists in the order
           const { data: existingItem } = await supabase
@@ -1531,9 +1058,11 @@ export default function DashboardScreen() {
             .eq("paper2_code", data.paper2_code)
             .maybeSingle();
 
-          // Only create new pi_item if it doesn't already exist
-          if (!existingItem) {
-            const { error: itemError } = await supabase
+          if (existingItem) {
+            piItemId = existingItem.id;
+          } else {
+            // Create new pi_item and get the ID back
+            const { data: newItem, error: itemError } = await supabase
               .from("pi_items")
               .insert({
                 pi_number: stockProductionPiNumber,
@@ -1544,11 +1073,15 @@ export default function DashboardScreen() {
                 grade: data.grade,
                 paper1_code: data.paper1_code,
                 paper2_code: data.paper2_code,
-                quantity: totalQty, // Set initial quantity as what's being produced
-                is_extra: true, // Mark as extra item so it can be safely deleted if logs are removed
-              });
+                quantity: totalQty,
+                is_extra: true,
+                ...(data.approved_by ? { approved_by: data.approved_by } : {}),
+              })
+              .select("id")
+              .single();
 
             if (itemError) throw itemError;
+            piItemId = newItem.id;
           }
         }
 
@@ -1569,6 +1102,7 @@ export default function DashboardScreen() {
             p_shift: shift,
             p_party_name: stockProductionPiNumber ? null : "STOCK",
             p_source: null,
+            ...(piItemId ? { p_pi_item_id: piItemId } : {}),
           });
           if (error) throw error;
         }
@@ -1590,6 +1124,7 @@ export default function DashboardScreen() {
             p_shift: shift,
             p_party_name: stockProductionPiNumber ? null : "STOCK",
             p_source: null,
+            ...(piItemId ? { p_pi_item_id: piItemId } : {}),
           });
           if (error) throw error;
         }
@@ -1609,6 +1144,7 @@ export default function DashboardScreen() {
         if (stockProductionPiNumber) {
           fetchProductionLogs(stockProductionPiNumber);
         }
+        fetchStockLogs();
       } catch (error) {
         console.error("Error saving stock production:", error);
         Alert.alert("Error", "Failed to save. Please try again.");
@@ -1618,95 +1154,34 @@ export default function DashboardScreen() {
     [shiftStats, stockProductionPiNumber]
   );
 
+  // Handle saving to general stock (when user picks "General Stock" from a proforma modal)
+  const handleSaveToGeneralStock = useCallback(
+    async (data: {
+      board_category: string;
+      thickness: string;
+      size: string;
+      finish: string;
+      grade: string;
+      paper1_code: string;
+      paper2_code: string;
+      pressNo: number;
+      prodQty: string;
+      bGradeQty: string;
+    }) => {
+      const savedPiNumber = stockProductionPiNumber;
+      setStockProductionPiNumber(undefined);
+      try {
+        await handleSaveStockProduction(data);
+      } finally {
+        setStockProductionPiNumber(savedPiNumber);
+      }
+    },
+    [stockProductionPiNumber, handleSaveStockProduction]
+  );
+
   // Send order to paper planning
-  const handleSendToPaperPlanning = useCallback(async (order: OrderGroup) => {
-    // Get all pending items for this order
-    const pendingItems = order.items.filter((item) => item.pending > 0);
-
-    if (pendingItems.length === 0) {
-      Alert.alert("No Pending Items", "All items in this order are completed.");
-      return;
-    }
-
-    Alert.alert(
-      "Send to Paper Planning",
-      `Add all ${pendingItems.length} pending items for ${order.pi_number} to paper planning queue?`,
-      [
-        { text: "Cancel", style: "cancel" },
-        {
-          text: "Send All",
-          onPress: async () => {
-            try {
-              // Get max priority index
-              const { data: maxData } = await supabase
-                .from("paper_production_plan")
-                .select("priority_index")
-                .order("priority_index", { ascending: false })
-                .limit(1);
-
-              let maxPriority = maxData?.[0]?.priority_index || 0;
-
-              // Prepare inserts for each paper requirement
-              const inserts: any[] = [];
-
-              pendingItems.forEach((item) => {
-                const codes =
-                  item.paper1_code === item.paper2_code
-                    ? [{ code: item.paper1_code, mult: 2 }]
-                    : [
-                        { code: item.paper1_code, mult: 1 },
-                        { code: item.paper2_code, mult: 1 },
-                      ];
-
-                codes.forEach((p) => {
-                  if (!p.code || p.code === "-") return;
-
-                  const sheets = item.pending * p.mult;
-                  maxPriority++;
-
-                  inserts.push({
-                    pi_number: item.pi_number,
-                    paper_code: p.code,
-                    board_specs: {
-                      pi_item_id: item.id,
-                      party_name: item.party_name,
-                      board_category: item.board_category,
-                      thickness: item.thickness,
-                      size: item.size,
-                      finish: item.finish,
-                      paper1_code: item.paper1_code,
-                      paper2_code: item.paper2_code,
-                    },
-                    sheets_requested: sheets,
-                    priority_index: maxPriority,
-                    status: "planned",
-                  });
-                });
-              });
-
-              if (inserts.length === 0) {
-                Alert.alert("Error", "No paper requirements found.");
-                return;
-              }
-
-              const { error } = await supabase
-                .from("paper_production_plan")
-                .insert(inserts);
-
-              if (error) throw error;
-
-              Alert.alert(
-                "Success",
-                `Added ${inserts.length} paper requirements to planning queue!`
-              );
-            } catch (error) {
-              console.error("Error sending to paper planning:", error);
-              Alert.alert("Error", "Failed to send to paper planning.");
-            }
-          },
-        },
-      ]
-    );
+  const handleOpenPaperPlanning = useCallback((order: OrderGroup) => {
+    setPaperPlanningOrder(order);
   }, []);
 
   const navigateToShiftHistory = useCallback(
@@ -1723,47 +1198,22 @@ export default function DashboardScreen() {
     [router, shiftStats.fullDate, shiftStats.shift]
   );
 
-  // Use ref to track scroll position without causing re-renders
-  const lastScrollY = useRef(0);
-
-  const handleScroll = useCallback(
-    (event: any) => {
-      const currentScrollY = event.nativeEvent.contentOffset.y;
-
-      // Only update if there's a significant change to reduce animation calls
-      if (Math.abs(currentScrollY - lastScrollY.current) < 5) return;
-      lastScrollY.current = currentScrollY;
-
-      // Collapse header when scrolling down past 30px with smooth animation
-      if (currentScrollY > 30 && !headerCollapsed) {
-        setHeaderCollapsed(true);
-        Animated.timing(headerHeight, {
-          toValue: 0,
-          duration: 200,
-          useNativeDriver: false,
-        }).start();
-      } else if (currentScrollY <= 30 && headerCollapsed) {
-        setHeaderCollapsed(false);
-        Animated.timing(headerHeight, {
-          toValue: 1,
-          duration: 200,
-          useNativeDriver: false,
-        }).start();
-      }
-    },
-    [headerCollapsed, headerHeight]
-  );
-
   // Memoize sorted items and pre-compute logs for each item to avoid filtering on every render
   const sortedOrderGroups = useMemo(() => {
-    return filteredOrderGroups.map((order) => ({
+    const mapped = filteredOrderGroups.map((order) => ({
       ...order,
-      sortedItems: order.items
+      sortedItems: [...order.items]
         .sort((a, b) => {
+          // Completed items always at the bottom
           const aComplete = a.produced >= a.quantity;
           const bComplete = b.produced >= b.quantity;
           if (aComplete && !bComplete) return 1;
           if (!aComplete && bComplete) return -1;
+          // Then sort by: board_category, grade, finish, size
+          if (a.board_category !== b.board_category) return a.board_category.localeCompare(b.board_category);
+          if (a.grade !== b.grade) return a.grade.localeCompare(b.grade);
+          if (a.finish !== b.finish) return a.finish.localeCompare(b.finish);
+          if (a.size !== b.size) return a.size.localeCompare(b.size);
           return 0;
         })
         .map((item) => ({
@@ -1782,472 +1232,914 @@ export default function DashboardScreen() {
             ) || [],
         })),
     }));
-  }, [filteredOrderGroups, productionLogs]);
+    // Urgent orders float to front
+    mapped.sort((a, b) => {
+      const aU = urgentOrders.has(a.pi_number) ? 0 : 1;
+      const bU = urgentOrders.has(b.pi_number) ? 0 : 1;
+      return aU - bU;
+    });
+    return mapped;
+  }, [filteredOrderGroups, productionLogs, urgentOrders]);
+
+  // Derive the currently selected order and its items
+  const selectedOrder = useMemo(() => {
+    if (!selectedPI) return null;
+    return sortedOrderGroups.find((o) => o.pi_number === selectedPI) || null;
+  }, [selectedPI, sortedOrderGroups]);
+
+  const selectedOrderStats = useMemo(() => {
+    if (!selectedOrder) return null;
+    const items = selectedOrder.sortedItems;
+    const done = items.filter((i) => i.produced >= i.quantity).length;
+    const partial = items.filter((i) => i.produced > 0 && i.produced < i.quantity).length;
+    const notStarted = items.filter((i) => i.produced === 0).length;
+    return { total: items.length, done, partial, notStarted };
+  }, [selectedOrder]);
+
+  // Compute overall stats for home view (must be before early return to respect rules of hooks)
+  const overallStats = useMemo(() => {
+    const totalOrders = sortedOrderGroups.length;
+    const totalItems = sortedOrderGroups.reduce((s, o) => s + o.items.length, 0);
+    const totalQty = sortedOrderGroups.reduce((s, o) => s + o.total_quantity, 0);
+    const totalProduced = sortedOrderGroups.reduce((s, o) => s + o.total_produced, 0);
+    const totalPending = sortedOrderGroups.reduce((s, o) => s + o.total_pending, 0);
+    return { totalOrders, totalItems, totalQty, totalProduced, totalPending };
+  }, [sortedOrderGroups]);
+
+  // ── Global filter view: all items across all orders (independent of PI-view filters) ──
+  const allItemsFlat = useMemo(() => {
+    const items: (ItemWithLogs & { pi_number: string; party_name: string; order_status: string })[] = [];
+    for (const order of orderGroups) {
+      const logs = productionLogs[order.pi_number] || [];
+      for (const item of order.items) {
+        const itemLogs = logs.filter(
+          (l) =>
+            l.board_category === item.board_category &&
+            parseFloat(l.thickness.toString()) === parseFloat(item.thickness) &&
+            l.size === item.size &&
+            l.finish === item.finish &&
+            (l.grade === item.grade || l.grade === "C") &&
+            l.paper1_code === item.paper1_code &&
+            l.paper2_code === item.paper2_code
+        );
+        items.push({ ...item, itemLogs, pi_number: order.pi_number, party_name: order.party_name, order_status: order.status });
+      }
+    }
+    return items;
+  }, [orderGroups, productionLogs]);
+
+  const gfUniqueValues = useMemo(() => ({
+    statuses: [...new Set(allItemsFlat.map(i => i.order_status))].filter(Boolean).sort(),
+    categories: [...new Set(allItemsFlat.map(i => i.board_category))].filter(Boolean).sort(),
+    grades: [...new Set(allItemsFlat.map(i => i.grade))].filter(Boolean).sort(),
+    finishes: [...new Set(allItemsFlat.map(i => i.finish))].filter(Boolean).sort(),
+    thicknesses: [...new Set(allItemsFlat.map(i => i.thickness))].filter(Boolean).sort(),
+    sizes: [...new Set(allItemsFlat.map(i => i.size))].filter(Boolean).sort(),
+    paperCodes: [...new Set(allItemsFlat.flatMap(i => [i.paper1_code, i.paper2_code]))].filter(Boolean).sort(),
+    partyNames: [...new Set(allItemsFlat.map(i => i.party_name))].filter(Boolean).sort(),
+  }), [allItemsFlat]);
+
+  const gfFilteredItems = useMemo(() => {
+    return allItemsFlat.filter(item => {
+      if (gfStatus && item.order_status !== gfStatus) return false;
+      if (gfCategory && item.board_category !== gfCategory) return false;
+      if (gfGrade && item.grade !== gfGrade) return false;
+      if (gfFinish && item.finish !== gfFinish) return false;
+      if (gfThickness && item.thickness !== gfThickness) return false;
+      if (gfSize && item.size !== gfSize) return false;
+      if (gfPaperCode && item.paper1_code !== gfPaperCode && item.paper2_code !== gfPaperCode) return false;
+      if (gfPartyName && item.party_name !== gfPartyName) return false;
+      return true;
+    });
+  }, [allItemsFlat, gfStatus, gfCategory, gfGrade, gfFinish, gfThickness, gfSize, gfPaperCode, gfPartyName]);
+
+  const gfToggleExpand = useCallback((id: number) => {
+    LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
+    setGfExpandedItems(prev => {
+      const next = new Set(prev);
+      if (next.has(id)) next.delete(id); else next.add(id);
+      return next;
+    });
+  }, []);
 
   if (loading && !refreshing) {
     return (
-      <SafeAreaView style={styles.container}>
+      <SafeAreaView style={styles.safeArea}>
+        <StatusBar style="light" />
         <View style={styles.centered}>
-          <ActivityIndicator size="large" color="#0F172A" />
-          <Text style={styles.loadingText}>Loading production queue...</Text>
+          <ActivityIndicator size="large" color="#fff" />
+          <Text style={[styles.loadingText, { color: "#94A3B8" }]}>Loading production queue...</Text>
         </View>
       </SafeAreaView>
     );
   }
 
   return (
-    <SafeAreaView style={styles.container}>
-      {/* Header with Shift Stats */}
-      <Animated.View
-        style={[
-          styles.topStatsContainer,
-          {
-            maxHeight: headerHeight.interpolate({
-              inputRange: [0, 1],
-              outputRange: [0, 500],
-            }),
-            opacity: headerHeight,
-            paddingTop: headerHeight.interpolate({
-              inputRange: [0, 1],
-              outputRange: [0, 16],
-            }),
-            paddingBottom: headerHeight.interpolate({
-              inputRange: [0, 1],
-              outputRange: [0, 20],
-            }),
-            overflow: "hidden",
-          },
-        ]}
-      >
-        <Animated.View
-          style={[
-            styles.mainStats,
-            {
-              opacity: headerHeight,
-              transform: [
-                {
-                  translateY: headerHeight.interpolate({
-                    inputRange: [0, 1],
-                    outputRange: [-10, 0],
-                  }),
-                },
-              ],
-            },
-          ]}
-        >
-          <View style={styles.statBox}>
-            <Text style={styles.statLabel}>PRODUCTION QUEUE</Text>
-            <View style={styles.headerMetricsRow}>
-              <View style={styles.primaryMetric}>
-                <Text style={styles.statValue}>{stats.totalActive}</Text>
-                <Text style={styles.statSubLabel}>Orders</Text>
-              </View>
-              <View style={styles.metricsDivider} />
-              <View style={styles.pendingGroup}>
-                <View style={styles.pendingMetricItem}>
-                  <Text style={styles.pendingMetricValue}>
-                    {stats.bagassePending.toLocaleString()}
-                  </Text>
-                  <Text style={styles.pendingMetricLabel}>Bagasse</Text>
-                </View>
-                <View style={styles.pendingMetricItem}>
-                  <Text style={styles.pendingMetricValue}>
-                    {stats.nonBagassePending.toLocaleString()}
-                  </Text>
-                  <Text style={styles.pendingMetricLabel}>Non-Bagasse</Text>
-                </View>
-              </View>
+    <SafeAreaView style={styles.safeArea}>
+      <StatusBar style="light" />
+      <View style={styles.container}>
+      {/* ── Top Bar: shift info on Home, PI heading when selected ── */}
+      <View style={styles.topBar}>
+        {selectedPI === "__STOCK__" ? (
+          <>
+            <View style={styles.topBarPILeft}>
+              <Text style={styles.topBarPINumber}>Stock Production</Text>
+              <Text style={styles.topBarPIParty}>{shiftStats.shift} · {shiftStats.dateStr}</Text>
             </View>
-          </View>
-
-          <View style={styles.shiftSummaryBox}>
-            <View style={styles.summaryHeader}>
-              <View
-                style={{
-                  flexDirection: "row",
-                  justifyContent: "space-between",
-                  alignItems: "center",
+            <View style={styles.topBarPIActions}>
+              <TouchableOpacity
+                style={styles.topBarBtn}
+                onPress={() => {
+                  setSearch("");
+                  setFilterVisible(!filterVisible);
                 }}
-              >
-                <Text style={styles.statLabel}>
-                  SHIFT SUMMARY •{" "}
-                  <Text style={styles.summaryHighlight}>
-                    {shiftStats.dateStr.toUpperCase()}{" "}
-                    {shiftStats.shift.toUpperCase()}
-                  </Text>
-                </Text>
-                <TouchableOpacity
-                  onPress={toggleManualShift}
-                  style={styles.shiftToggleBtn}
-                >
-                  <Ionicons name="swap-horizontal" size={14} color="#fff" />
-                </TouchableOpacity>
-              </View>
-            </View>
-            <View style={styles.infographicContainer}>
-              {[1, 2, 3, 4].map((num) => (
-                <TouchableOpacity
-                  key={num}
-                  style={styles.infoCol}
-                  activeOpacity={0.6}
-                  onPress={() => navigateToShiftHistory(num)}
-                >
-                  <Text style={styles.infoLabel}>P{num}</Text>
-                  <Text style={styles.infoValue}>
-                    {(shiftStats as any)[`p${num}`]}
-                  </Text>
-                </TouchableOpacity>
-              ))}
-              <TouchableOpacity
-                style={styles.totalInfoCol}
-                activeOpacity={0.6}
-                onPress={() => navigateToShiftHistory()}
-              >
-                <Text style={styles.totalInfoLabel}>SUM</Text>
-                <Text style={styles.totalInfoValue}>{shiftStats.total}</Text>
-              </TouchableOpacity>
-            </View>
-          </View>
-        </Animated.View>
-      </Animated.View>
-
-      <ScrollView
-        style={styles.scrollView}
-        showsVerticalScrollIndicator={false}
-        onScroll={handleScroll}
-        scrollEventThrottle={16}
-        refreshControl={
-          <RefreshControl
-            refreshing={refreshing}
-            onRefresh={fetchDashboardData}
-            tintColor="#0F172A"
-          />
-        }
-      >
-        {/* Search Bar */}
-        <View style={styles.searchSection}>
-          <View style={styles.sectionHeader}>
-            <View style={{ flex: 1 }}>
-              <View style={styles.row}>
-                <Text style={styles.sectionLabel}>PRODUCTION ITEMS</Text>
-                <View style={styles.countBadge}>
-                  <Text style={styles.countBadgeText}>{stats.totalItems}</Text>
-                </View>
-              </View>
-              <Text style={styles.sectionSubtext}>
-                Select an item to start production
-              </Text>
-            </View>
-            <View style={styles.searchFilterRow}>
-              <View style={styles.searchBox}>
-                <Ionicons name="search" size={14} color="#94A3B8" />
-                <TextInput
-                  style={styles.searchInput}
-                  placeholder="Search..."
-                  value={search}
-                  onChangeText={setSearch}
-                  placeholderTextColor="#94A3B8"
-                />
-              </View>
-              <TouchableOpacity
-                style={[
-                  styles.filterBtn,
-                  hasActiveFilters && styles.filterBtnActive,
-                ]}
-                onPress={() => setFilterVisible(!filterVisible)}
                 activeOpacity={0.7}
               >
-                <Ionicons
-                  name="filter"
-                  size={16}
-                  color={hasActiveFilters ? "#fff" : "#64748B"}
-                />
-                {hasActiveFilters && (
-                  <View style={styles.filterBadge}>
-                    <Text style={styles.filterBadgeText}>
-                      {(filterCategory ? 1 : 0) +
-                        (filterGrade ? 1 : 0) +
-                        (filterFinish ? 1 : 0)}
+                <Ionicons name="search" size={14} color={filterVisible || search ? "#3B82F6" : "#94A3B8"} />
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={[styles.topBarBtn, styles.topBarBtnAddStock]}
+                onPress={() => handleOpenStockProductionModal()}
+                activeOpacity={0.7}
+              >
+                <Ionicons name="add-circle" size={16} color="#fff" />
+                <Text style={styles.topBarBtnAddStockLabel}>Add New Item</Text>
+              </TouchableOpacity>
+            </View>
+          </>
+        ) : selectedPI === "__FILTER__" ? (
+          <View style={styles.topBarPILeft}>
+            <Text style={styles.topBarPINumber}>All Items</Text>
+            <Text style={styles.topBarPIParty}>Tap chips to filter · Long-press to clear</Text>
+          </View>
+        ) : selectedPI && selectedOrder ? (
+          <>
+            <View style={styles.topBarPILeft}>
+              <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
+                <Text style={styles.topBarPINumber}>{selectedOrder.pi_number}</Text>
+                {selectedOrder.revised_date && (
+                  <View style={styles.topBarRevisedBadge}>
+                    <Text style={styles.topBarRevisedText}>
+                      REVISED {new Date(selectedOrder.revised_date).toLocaleDateString("en-IN", { day: "numeric", month: "short" }).toUpperCase()}
                     </Text>
                   </View>
                 )}
+              </View>
+              <Text style={styles.topBarPIParty} numberOfLines={1}>{selectedOrder.party_name}</Text>
+            </View>
+            {/* Center: totals + item-wise breakdown */}
+            <View style={styles.topBarCenter}>
+              <View style={styles.topBarPIBadges}>
+                <Text style={styles.topBarBadgeDone}>{selectedOrder.total_produced}</Text>
+                <Text style={styles.topBarBadgeSep}>/</Text>
+                <Text style={styles.topBarBadgeTotal}>{selectedOrder.total_quantity}</Text>
+              </View>
+              <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.breakdownContent}>
+                {(() => {
+                  // Group by category abbreviation + grade + thickness
+                  const catAbbr: Record<string, string> = { BAGASSE: "BAG", INDUSTRIAL: "INT", IVORY: "IVR" };
+                  const map: Record<string, { produced: number; total: number }> = {};
+                  selectedOrder.items.forEach((item) => {
+                    const cat = catAbbr[item.board_category] || item.board_category.slice(0, 3).toUpperCase();
+                    const key = `${cat} ${item.grade} ${item.thickness}mm`;
+                    if (!map[key]) map[key] = { produced: 0, total: 0 };
+                    map[key].produced += item.produced;
+                    map[key].total += item.quantity;
+                  });
+                  return Object.entries(map).map(([label, v]) => (
+                    <View key={label} style={[styles.breakdownPill, v.produced >= v.total && styles.breakdownPillDone]}>
+                      <Text style={styles.breakdownLabel}>{label}</Text>
+                      <Text style={styles.breakdownValue}>{v.produced}/{v.total}</Text>
+                    </View>
+                  ));
+                })()}
+              </ScrollView>
+            </View>
+            <View style={styles.topBarPIActions}>
+              <TouchableOpacity
+                style={[styles.topBarBtn, urgentOrders.has(selectedOrder.pi_number) && styles.topBarBtnUrgentActive]}
+                onPress={() => toggleUrgentOrder(selectedOrder.pi_number)}
+                activeOpacity={0.7}
+              >
+                <Ionicons
+                  name={urgentOrders.has(selectedOrder.pi_number) ? "flag" : "flag-outline"}
+                  size={14}
+                  color={urgentOrders.has(selectedOrder.pi_number) ? "#EF4444" : "#94A3B8"}
+                />
+                <Text style={[styles.topBarBtnLabel, urgentOrders.has(selectedOrder.pi_number) && { color: "#EF4444" }]}>
+                  Mark Urgent
+                </Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={[styles.topBarBtn, (filterVisible || search) && styles.topBarBtnSearchActive]}
+                onPress={() => {
+                  setSearch("");
+                  setFilterVisible(!filterVisible);
+                }}
+                activeOpacity={0.7}
+              >
+                <Ionicons name="search" size={14} color={filterVisible || search ? "#3B82F6" : "#94A3B8"} />
+                <Text style={[styles.topBarBtnLabel, (filterVisible || search) && { color: "#3B82F6" }]}>Search Item</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={styles.topBarBtn}
+                onPress={() => handleOpenStockProductionModal(selectedOrder.pi_number)}
+                activeOpacity={0.7}
+              >
+                <Ionicons name="add-circle-outline" size={14} color="#10B981" />
+                <Text style={[styles.topBarBtnLabel, { color: "#10B981" }]}>Add New Item</Text>
+              </TouchableOpacity>
+              <TouchableOpacity
+                style={styles.topBarBtn}
+                onPress={() => handleOpenPaperPlanning(selectedOrder)}
+                activeOpacity={0.7}
+              >
+                <Ionicons name="document-text-outline" size={14} color="#3B82F6" />
+                <Text style={[styles.topBarBtnLabel, { color: "#3B82F6" }]}>Paper Planning</Text>
+              </TouchableOpacity>
+              {selectedOrder.total_produced >= selectedOrder.total_quantity && (
+                <TouchableOpacity
+                  style={[styles.topBarBtn, styles.topBarBtnReadyActive]}
+                  onPress={() => handleSendToReady(selectedOrder)}
+                  activeOpacity={0.7}
+                >
+                  <Ionicons name="checkmark-done" size={14} color="#10B981" />
+                  <Text style={[styles.topBarBtnLabel, { color: "#10B981" }]}>Mark Ready</Text>
+                </TouchableOpacity>
+              )}
+            </View>
+          </>
+        ) : (
+          <TouchableOpacity onPress={toggleManualShift} style={styles.topBarShiftBtn} activeOpacity={0.7}>
+            <Text style={styles.topBarShiftText}>
+              {shiftStats.shift.toUpperCase()} · {shiftStats.dateStr.toUpperCase()}
+            </Text>
+            <Ionicons name="swap-horizontal" size={12} color="#94A3B8" />
+          </TouchableOpacity>
+        )}
+      </View>
+
+      {/* ── Tab Bar: Home + Order Tabs ── */}
+      <View style={styles.tabBarContainer}>
+        <ScrollView
+          horizontal
+          showsHorizontalScrollIndicator={false}
+          contentContainerStyle={styles.tabBarScroll}
+        >
+          {/* Home tab */}
+          <TouchableOpacity
+            style={[styles.tabHome, !selectedPI && styles.tabHomeActive]}
+            onPress={() => {
+              LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
+              Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+              setSelectedPI(null);
+            }}
+            activeOpacity={0.7}
+          >
+            <Ionicons name="home" size={14} color={!selectedPI ? "#fff" : "#64748B"} />
+          </TouchableOpacity>
+
+          {/* Stock Production */}
+          <TouchableOpacity
+            style={[styles.tabStock, selectedPI === "__STOCK__" && styles.tabHomeActive]}
+            onPress={() => {
+              LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
+              Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+              setSelectedPI("__STOCK__");
+            }}
+            activeOpacity={0.7}
+          >
+            <Ionicons name="cube-outline" size={16} color={selectedPI === "__STOCK__" ? "#fff" : "#8B5CF6"} />
+            <Text style={[styles.tabStockText, selectedPI === "__STOCK__" && { color: "#fff" }]}>Stock</Text>
+          </TouchableOpacity>
+
+          {/* Filter — all items view */}
+          <TouchableOpacity
+            style={[styles.tabStock, selectedPI === "__FILTER__" && styles.tabHomeActive]}
+            onPress={() => {
+              LayoutAnimation.configureNext(LayoutAnimation.Presets.easeInEaseOut);
+              Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+              setSelectedPI("__FILTER__");
+            }}
+            activeOpacity={0.7}
+          >
+            <Ionicons name="filter" size={14} color={selectedPI === "__FILTER__" ? "#fff" : "#3B82F6"} />
+            <Text style={[styles.tabStockText, { color: selectedPI === "__FILTER__" ? "#fff" : "#3B82F6" }]}>Filter</Text>
+          </TouchableOpacity>
+
+          {sortedOrderGroups.filter(o => o.status === "Production").map((order) => {
+            const isActive = order.pi_number === selectedPI;
+            const pct = order.total_quantity > 0
+              ? Math.min((order.total_produced / order.total_quantity) * 100, 100)
+              : 0;
+            const isAllDone = order.total_produced >= order.total_quantity;
+            const hasProgress = order.total_produced > 0;
+            const isUrgent = urgentOrders.has(order.pi_number);
+
+            return (
+              <TouchableOpacity
+                key={order.pi_number}
+                style={[
+                  styles.tab,
+                  isActive && styles.tabActive,
+                  isAllDone && styles.tabCompleted,
+                  isUrgent && styles.tabUrgent,
+                ]}
+                onPress={() => handleSelectTab(order.pi_number)}
+                onLongPress={() => toggleUrgentOrder(order.pi_number)}
+                activeOpacity={0.7}
+              >
+                {/* Urgent badge — angled ribbon */}
+                {isUrgent && (
+                  <View style={styles.urgentBadge}>
+                    <Text style={styles.urgentBadgeText}>!</Text>
+                  </View>
+                )}
+                {order.has_revised_items && (
+                  <View style={styles.revisedBadge}>
+                    <Text style={styles.revisedBadgeText}>REVISED</Text>
+                  </View>
+                )}
+                <View style={styles.tabTop}>
+                  <Text
+                    style={[styles.tabPI, isActive && styles.tabPIActive]}
+                    numberOfLines={1}
+                  >
+                    {order.pi_number}
+                  </Text>
+                  {isAllDone && (
+                    <Ionicons name="checkmark-circle" size={11} color="#10B981" />
+                  )}
+                </View>
+                <Text
+                  style={[styles.tabParty, isActive && styles.tabPartyActive]}
+                  numberOfLines={1}
+                >
+                  {order.party_name.split(" ").slice(0, 2).join(" ")}
+                </Text>
+                <View style={styles.tabProgressBar}>
+                  <View
+                    style={[
+                      styles.tabProgressFill,
+                      {
+                        width: `${pct}%`,
+                        backgroundColor: isAllDone ? "#10B981" : hasProgress ? "#F59E0B" : "#E2E8F0",
+                      },
+                    ]}
+                  />
+                </View>
+              </TouchableOpacity>
+            );
+          })}
+        </ScrollView>
+      </View>
+
+      {/* ── CONTENT AREA ── */}
+      {selectedPI === "__STOCK__" ? (
+        /* ── STOCK VIEW: Today's stock production logs ── */
+        <FlatList
+          data={stockLogs.filter((l) => {
+            if (!stockSearch) return true;
+            const q = stockSearch.toLowerCase();
+            return (
+              l.paper1_code.toLowerCase().includes(q) ||
+              l.paper2_code.toLowerCase().includes(q) ||
+              l.board_category.toLowerCase().includes(q) ||
+              l.size.toLowerCase().includes(q)
+            );
+          })}
+          keyExtractor={(item) => item.id.toString()}
+          renderItem={({ item: log }) => {
+            const isBSL = log.paper1_code === log.paper2_code;
+            const isBGrade = log.grade === "C";
+            const pressColor = PRESS_COLORS[log.press_number] || PRESS_COLORS[1];
+            return (
+              <TouchableOpacity
+                style={styles.stockLogRow}
+                onPress={() => handleEditStockLog(log)}
+                activeOpacity={0.7}
+              >
+                <View style={[styles.stockLogPressBadge, { backgroundColor: pressColor.bg }]}>
+                  <Text style={styles.stockLogPressText}>P{log.press_number}</Text>
+                </View>
+                <View style={styles.stockLogLeft}>
+                  <Text style={styles.stockLogPaper} numberOfLines={1}>
+                    {isBSL ? `${log.paper1_code} (BSL)` : `${log.paper1_code} / ${log.paper2_code}`}
+                  </Text>
+                  <Text style={styles.stockLogSpec}>
+                    {log.board_category} {log.thickness}mm · {log.size} · {log.finish}
+                  </Text>
+                  <Text style={styles.stockLogMeta}>
+                    {log.shift} · {new Date(log.created_at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}
+                  </Text>
+                </View>
+                <View style={[styles.stockLogQty, isBGrade && styles.stockLogQtyBGrade]}>
+                  <Text style={styles.stockLogQtyLabel}>{isBGrade ? "B-Grade" : "Good"}</Text>
+                  <Text style={styles.stockLogQtyValue}>{log.total}</Text>
+                </View>
+                <Ionicons name="chevron-forward" size={14} color="#CBD5E1" style={{ marginLeft: 4 }} />
+              </TouchableOpacity>
+            );
+          }}
+          style={styles.itemList}
+          contentContainerStyle={styles.itemListContent}
+          showsVerticalScrollIndicator={false}
+          refreshControl={
+            <RefreshControl refreshing={refreshing} onRefresh={() => { fetchDashboardData(); fetchStockLogs(); }} tintColor="#0F172A" />
+          }
+          ListHeaderComponent={
+            filterVisible ? (
+              <View style={styles.stockSearchBar}>
+                <Ionicons name="search" size={16} color="#94A3B8" />
+                <TextInput
+                  style={styles.stockSearchInput}
+                  placeholder="Search by paper, category, size..."
+                  value={stockSearch}
+                  onChangeText={setStockSearch}
+                  placeholderTextColor="#94A3B8"
+                  autoFocus
+                />
+                {stockSearch.length > 0 && (
+                  <TouchableOpacity onPress={() => setStockSearch("")}>
+                    <Ionicons name="close-circle" size={18} color="#94A3B8" />
+                  </TouchableOpacity>
+                )}
+              </View>
+            ) : null
+          }
+          ListEmptyComponent={
+            <View style={styles.emptyState}>
+              <Ionicons name="cube-outline" size={48} color="#CBD5E1" />
+              <Text style={styles.emptyStateText}>No stock production today</Text>
+              <TouchableOpacity
+                style={styles.stockEmptyBtn}
+                onPress={() => handleOpenStockProductionModal()}
+                activeOpacity={0.7}
+              >
+                <Ionicons name="add-circle" size={18} color="#fff" />
+                <Text style={styles.stockEmptyBtnText}>Add First Item</Text>
+              </TouchableOpacity>
+            </View>
+          }
+        />
+      ) : selectedPI === "__FILTER__" ? (
+        /* ── FILTER VIEW: All items across all orders ── */
+        <View style={{ flex: 1 }}>
+          {/* Filter chip bar */}
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            style={styles.gfChipBar}
+            contentContainerStyle={styles.gfChipBarContent}
+          >
+            {/* Status */}
+            <TouchableOpacity
+              style={[styles.gfChip, gfStatus && styles.gfChipActive]}
+              onPress={() => {
+                const opts = gfUniqueValues.statuses;
+                const next = gfStatus ? opts[(opts.indexOf(gfStatus) + 1) % opts.length] : opts[0];
+                setGfStatus(gfStatus === next ? null : next);
+              }}
+              onLongPress={() => setGfStatus(null)}
+            >
+              <Text style={[styles.gfChipText, gfStatus && styles.gfChipTextActive]}>
+                {gfStatus || "Status"}
+              </Text>
+            </TouchableOpacity>
+            {/* Category */}
+            <TouchableOpacity
+              style={[styles.gfChip, gfCategory && styles.gfChipActive]}
+              onPress={() => {
+                const opts = gfUniqueValues.categories;
+                const next = gfCategory ? opts[(opts.indexOf(gfCategory) + 1) % opts.length] : opts[0];
+                setGfCategory(gfCategory === next ? null : next);
+              }}
+              onLongPress={() => setGfCategory(null)}
+            >
+              <Text style={[styles.gfChipText, gfCategory && styles.gfChipTextActive]}>
+                {gfCategory || "Category"}
+              </Text>
+            </TouchableOpacity>
+            {/* Grade */}
+            <TouchableOpacity
+              style={[styles.gfChip, gfGrade && styles.gfChipActive]}
+              onPress={() => {
+                const opts = gfUniqueValues.grades;
+                const next = gfGrade ? opts[(opts.indexOf(gfGrade) + 1) % opts.length] : opts[0];
+                setGfGrade(gfGrade === next ? null : next);
+              }}
+              onLongPress={() => setGfGrade(null)}
+            >
+              <Text style={[styles.gfChipText, gfGrade && styles.gfChipTextActive]}>
+                {gfGrade ? `${gfGrade} Grade` : "Grade"}
+              </Text>
+            </TouchableOpacity>
+            {/* Finish */}
+            <TouchableOpacity
+              style={[styles.gfChip, gfFinish && styles.gfChipActive]}
+              onPress={() => {
+                const opts = gfUniqueValues.finishes;
+                if (opts.length === 0) return;
+                const idx = gfFinish ? opts.indexOf(gfFinish) : -1;
+                const next = opts[(idx + 1) % opts.length];
+                setGfFinish(gfFinish === next ? null : next);
+              }}
+              onLongPress={() => setGfFinish(null)}
+            >
+              <Text style={[styles.gfChipText, gfFinish && styles.gfChipTextActive]}>
+                {gfFinish || "Finish"}
+              </Text>
+            </TouchableOpacity>
+            {/* Thickness */}
+            <TouchableOpacity
+              style={[styles.gfChip, gfThickness && styles.gfChipActive]}
+              onPress={() => {
+                const opts = gfUniqueValues.thicknesses;
+                const next = gfThickness ? opts[(opts.indexOf(gfThickness) + 1) % opts.length] : opts[0];
+                setGfThickness(gfThickness === next ? null : next);
+              }}
+              onLongPress={() => setGfThickness(null)}
+            >
+              <Text style={[styles.gfChipText, gfThickness && styles.gfChipTextActive]}>
+                {gfThickness ? `${gfThickness}mm` : "Thickness"}
+              </Text>
+            </TouchableOpacity>
+            {/* Size */}
+            <TouchableOpacity
+              style={[styles.gfChip, gfSize && styles.gfChipActive]}
+              onPress={() => {
+                const opts = gfUniqueValues.sizes;
+                const next = gfSize ? opts[(opts.indexOf(gfSize) + 1) % opts.length] : opts[0];
+                setGfSize(gfSize === next ? null : next);
+              }}
+              onLongPress={() => setGfSize(null)}
+            >
+              <Text style={[styles.gfChipText, gfSize && styles.gfChipTextActive]}>
+                {gfSize || "Size"}
+              </Text>
+            </TouchableOpacity>
+            {/* Paper Code */}
+            <TouchableOpacity
+              style={[styles.gfChip, gfPaperCode && styles.gfChipActive]}
+              onPress={() => {
+                const opts = gfUniqueValues.paperCodes;
+                const next = gfPaperCode ? opts[(opts.indexOf(gfPaperCode) + 1) % opts.length] : opts[0];
+                setGfPaperCode(gfPaperCode === next ? null : next);
+              }}
+              onLongPress={() => setGfPaperCode(null)}
+            >
+              <Text style={[styles.gfChipText, gfPaperCode && styles.gfChipTextActive]}>
+                {gfPaperCode || "Paper"}
+              </Text>
+            </TouchableOpacity>
+            {/* Party Name — opens searchable picker */}
+            <TouchableOpacity
+              style={[styles.gfChip, gfPartyName && styles.gfChipActive]}
+              onPress={() => {
+                setPartySearch("");
+                setPartyPickerVisible(true);
+              }}
+              onLongPress={() => setGfPartyName(null)}
+            >
+              <Text style={[styles.gfChipText, gfPartyName && styles.gfChipTextActive]} numberOfLines={1}>
+                {gfPartyName ? gfPartyName.split(" ").slice(0, 2).join(" ") : "Party"}
+              </Text>
+              <Ionicons
+                name="search"
+                size={10}
+                color={gfPartyName ? "#fff" : "#64748B"}
+                style={{ marginLeft: 4 }}
+              />
+            </TouchableOpacity>
+            {/* Clear all */}
+            {(gfStatus || gfCategory || gfGrade || gfFinish || gfThickness || gfSize || gfPaperCode || gfPartyName) && (
+              <TouchableOpacity
+                style={styles.gfChipClear}
+                onPress={() => {
+                  setGfStatus(null); setGfCategory(null); setGfGrade(null); setGfFinish(null);
+                  setGfThickness(null); setGfSize(null); setGfPaperCode(null); setGfPartyName(null);
+                }}
+              >
+                <Ionicons name="close-circle" size={14} color="#EF4444" />
+                <Text style={styles.gfChipClearText}>Clear</Text>
+              </TouchableOpacity>
+            )}
+          </ScrollView>
+
+          {/* Results count */}
+          <View style={styles.filterResultBar}>
+            <Text style={styles.filterResultText}>{gfFilteredItems.length} items</Text>
+            <Text style={styles.filterResultText}>Qty: {gfFilteredItems.reduce((s, i) => s + i.quantity, 0)}</Text>
+          </View>
+
+          {/* Flat item list with PI column */}
+          <FlatList
+            data={gfFilteredItems}
+            extraData={`${gfStatus}-${gfCategory}-${gfGrade}-${gfFinish}-${gfThickness}-${gfSize}-${gfPaperCode}-${gfPartyName}`}
+            keyExtractor={(item) => `gf-${item.id}`}
+            renderItem={({ item, index }) => (
+              <View style={T.rowWrap}>
+                <TouchableOpacity style={T.dataRow} onPress={() => gfToggleExpand(item.id)} activeOpacity={0.7}>
+                  <Text style={[T.cell, { width: 22 }, T.cellNum]}>{index + 1}</Text>
+                  {/* PI + Party column */}
+                  <View style={{ width: 70 }}>
+                    <Text style={{ fontSize: 8, fontWeight: "800" as const, color: "#1E293B" }} numberOfLines={1}>{item.pi_number.split("/").pop()}</Text>
+                    <Text style={{ fontSize: 7, fontWeight: "500" as const, color: "#64748B", marginTop: 1 }} numberOfLines={1}>{item.party_name.split(" ").slice(0, 2).join(" ")}</Text>
+                  </View>
+                  <Text style={[T.cell, { width: 40 }, T.cellCategory, item.board_category !== "BAGASSE" && T.hl]} numberOfLines={1}>{item.board_category}</Text>
+                  <Text style={[T.cell, { width: 28 }]}>{item.size}</Text>
+                  <Text style={[T.cell, { width: 32 }, parseFloat(item.thickness) !== 17 && T.hl]}>{item.thickness}mm</Text>
+                  <Text style={[T.cell, { width: 26 }, T.cellBold, item.finish !== "H/G" && T.hl]}>{item.finish}</Text>
+                  <Text style={[T.cell, { width: 48 }, T.cellBold, item.grade !== "A" && T.hl]}>{item.grade} Gr</Text>
+                  <View style={{ flex: 1, paddingHorizontal: 4 }}>
+                    <Text style={{ fontSize: 9, fontWeight: "800" as const, color: "#0F172A" }} numberOfLines={1}>
+                      {item.paper1_code === item.paper2_code ? item.paper1_code : `${item.paper1_code}/${item.paper2_code}`}
+                    </Text>
+                  </View>
+                  <TouchableOpacity style={T.qtyWrap} onPress={() => handleItemPress(item)} activeOpacity={0.5}>
+                    <Text style={[T.qtyNum, item.produced >= item.quantity && T.qtyDone]}>{item.quantity}</Text>
+                    {item.produced > 0 && item.produced < item.quantity && (
+                      <Text style={T.qtyLeft}>{item.quantity - item.produced} left</Text>
+                    )}
+                  </TouchableOpacity>
+                </TouchableOpacity>
+                {gfExpandedItems.has(item.id) && (
+                  <View style={T.expandRow}>
+                    <TouchableOpacity style={T.logBtn} onPress={() => handleItemPress(item)}>
+                      <Ionicons name="add-circle" size={13} color="#fff" />
+                      <Text style={T.logBtnText}>Log</Text>
+                    </TouchableOpacity>
+                    {item.itemLogs.map((log) => {
+                      const isFromStock = log.source === "FROM_STOCK";
+                      const isBGrade = log.grade === "C";
+                      const pc = PRESS_COLORS[isFromStock ? 0 : log.press_number] || PRESS_COLORS[1];
+                      return (
+                        <View key={log.id} style={[T.logPill, { backgroundColor: pc.light, borderColor: pc.border }, isBGrade && T.logPillB]}>
+                          <View style={[T.logDot, { backgroundColor: isBGrade ? "#F59E0B" : pc.bg }]} />
+                          <Text style={[T.logPillLabel, { color: isBGrade ? "#92400E" : pc.bg }]}>{isFromStock ? "STK" : `P${log.press_number}`}</Text>
+                          <Text style={T.logPillQty}>{log.total}</Text>
+                        </View>
+                      );
+                    })}
+                  </View>
+                )}
+              </View>
+            )}
+            style={styles.itemList}
+            contentContainerStyle={styles.itemListContent}
+            showsVerticalScrollIndicator={false}
+            refreshControl={<RefreshControl refreshing={refreshing} onRefresh={fetchDashboardData} tintColor="#0F172A" />}
+            ListEmptyComponent={
+              <View style={styles.emptyState}>
+                <Ionicons name="filter-outline" size={48} color="#CBD5E1" />
+                <Text style={styles.emptyStateText}>No items match filters</Text>
+              </View>
+            }
+          />
+        </View>
+      ) : !selectedPI ? (
+        /* ── HOME VIEW: Dashboard overview ── */
+        <ScrollView
+          style={styles.homeView}
+          contentContainerStyle={styles.homeContent}
+          refreshControl={
+            <RefreshControl refreshing={refreshing} onRefresh={fetchDashboardData} tintColor="#0F172A" />
+          }
+        >
+          {/* Press stats card */}
+          <View style={styles.shiftCard}>
+            <View style={styles.pressStatsRow}>
+              {[1, 2, 3, 4].map((num) => {
+                const pc = PRESS_COLORS[num];
+                return (
+                  <TouchableOpacity
+                    key={num}
+                    style={[styles.pressStatCard, { borderColor: pc.border }]}
+                    activeOpacity={0.6}
+                    onPress={() => navigateToShiftHistory(num)}
+                  >
+                    <Text style={[styles.pressStatLabel, { color: pc.bg }]}>P{num}</Text>
+                    <Text style={styles.pressStatValue}>{(shiftStats as any)[`p${num}`]}</Text>
+                  </TouchableOpacity>
+                );
+              })}
+              <TouchableOpacity
+                style={styles.pressStatTotal}
+                activeOpacity={0.6}
+                onPress={() => navigateToShiftHistory()}
+              >
+                <Text style={styles.pressStatTotalLabel}>TOTAL</Text>
+                <Text style={styles.pressStatTotalValue}>{shiftStats.total}</Text>
               </TouchableOpacity>
             </View>
           </View>
 
-          {/* Filter Dropdown */}
+          {/* Overall summary */}
+          <View style={styles.summaryCard}>
+            <Text style={styles.summaryTitle}>Orders Summary</Text>
+            <View style={styles.summaryGrid}>
+              <View style={styles.summaryItem}>
+                <Text style={styles.summaryValue}>{overallStats.totalOrders}</Text>
+                <Text style={styles.summaryLabel}>Orders</Text>
+              </View>
+              <View style={styles.summaryItem}>
+                <Text style={styles.summaryValue}>{overallStats.totalItems}</Text>
+                <Text style={styles.summaryLabel}>Items</Text>
+              </View>
+              <View style={styles.summaryItem}>
+                <Text style={[styles.summaryValue, { color: "#10B981" }]}>
+                  {overallStats.totalProduced.toLocaleString()}
+                </Text>
+                <Text style={styles.summaryLabel}>Produced</Text>
+              </View>
+              <View style={styles.summaryItem}>
+                <Text style={[styles.summaryValue, { color: "#F59E0B" }]}>
+                  {overallStats.totalPending.toLocaleString()}
+                </Text>
+                <Text style={styles.summaryLabel}>Pending</Text>
+              </View>
+            </View>
+          </View>
+
+          {/* Order search */}
+          <View style={styles.orderSearchBar}>
+            <Ionicons name="search" size={16} color="#94A3B8" />
+            <TextInput
+              style={styles.orderSearchInput}
+              placeholder="Search by PI number or party name..."
+              value={orderSearch}
+              onChangeText={setOrderSearch}
+              placeholderTextColor="#94A3B8"
+            />
+            {orderSearch.length > 0 && (
+              <TouchableOpacity onPress={() => setOrderSearch("")}>
+                <Ionicons name="close-circle" size={18} color="#94A3B8" />
+              </TouchableOpacity>
+            )}
+          </View>
+
+          {/* Order cards list */}
+          {sortedOrderGroups.filter((order) => {
+            if (!orderSearch) return true;
+            const q = orderSearch.toLowerCase();
+            return (
+              order.pi_number.toLowerCase().includes(q) ||
+              order.party_name.toLowerCase().includes(q)
+            );
+          }).map((order) => {
+            const pct = order.total_quantity > 0
+              ? Math.min((order.total_produced / order.total_quantity) * 100, 100)
+              : 0;
+            return (
+              <TouchableOpacity
+                key={order.pi_number}
+                style={styles.orderCard}
+                onPress={() => handleSelectTab(order.pi_number)}
+                activeOpacity={0.7}
+              >
+                <View style={styles.orderCardTop}>
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.orderCardPI}>{order.pi_number}</Text>
+                    <Text style={styles.orderCardParty} numberOfLines={1}>{order.party_name}</Text>
+                  </View>
+                  <Text style={styles.orderCardItems}>{order.items.length} items</Text>
+                </View>
+                <View style={styles.orderCardProgressBar}>
+                  <View style={[styles.orderCardProgressFill, { width: `${pct}%` }]} />
+                </View>
+                <View style={styles.orderCardBottom}>
+                  <Text style={styles.orderCardStat}>
+                    <Text style={{ color: "#10B981" }}>{order.total_produced}</Text>
+                    {" / "}
+                    {order.total_quantity}
+                  </Text>
+                  {order.total_produced >= order.total_quantity && (
+                    <Ionicons name="checkmark-circle" size={14} color="#10B981" />
+                  )}
+                </View>
+              </TouchableOpacity>
+            );
+          })}
+        </ScrollView>
+      ) : selectedOrder ? (
+        /* ── PI VIEW: full-page item list ── */
+        <>
+          {/* Search + Filter (toggled by search icon in top bar) */}
           {filterVisible && (
-            <View style={styles.filterDropdown}>
-              {/* Board Category Filter */}
-              <View style={styles.filterGroup}>
-                <Text style={styles.filterGroupLabel}>BOARD CATEGORY</Text>
-                <ScrollView
-                  horizontal
-                  showsHorizontalScrollIndicator={false}
-                  contentContainerStyle={styles.filterChipsRow}
+            <View style={styles.searchSection}>
+              <View style={styles.searchFilterRow}>
+                <View style={styles.searchBox}>
+                  <Ionicons name="search" size={14} color="#94A3B8" />
+                  <TextInput
+                    style={styles.searchInput}
+                    placeholder="Search items..."
+                    value={search}
+                    onChangeText={setSearch}
+                    placeholderTextColor="#94A3B8"
+                    autoFocus
+                  />
+                </View>
+                <TouchableOpacity
+                  style={[styles.filterBtn, hasActiveFilters && styles.filterBtnActive]}
+                  onPress={() => {/* cycle through filter groups could go here */}}
+                  activeOpacity={0.7}
                 >
+                  <Ionicons name="filter" size={14} color={hasActiveFilters ? "#fff" : "#64748B"} />
+                </TouchableOpacity>
+              </View>
+              {/* Filter chips inline */}
+              <ScrollView horizontal showsHorizontalScrollIndicator={false} style={{ marginTop: 6 }}>
+                <View style={styles.filterChipsRow}>
                   {filterOptions.categories.map((cat) => (
                     <TouchableOpacity
                       key={cat}
-                      style={[
-                        styles.filterChip,
-                        filterCategory === cat && styles.filterChipActive,
-                      ]}
-                      onPress={() =>
-                        setFilterCategory(filterCategory === cat ? null : cat)
-                      }
-                      activeOpacity={0.7}
+                      style={[styles.filterChip, filterCategory === cat && styles.filterChipActive]}
+                      onPress={() => setFilterCategory(filterCategory === cat ? null : cat)}
                     >
-                      <Text
-                        style={[
-                          styles.filterChipText,
-                          filterCategory === cat && styles.filterChipTextActive,
-                        ]}
-                      >
-                        {cat}
-                      </Text>
+                      <Text style={[styles.filterChipText, filterCategory === cat && styles.filterChipTextActive]}>{cat}</Text>
                     </TouchableOpacity>
                   ))}
-                </ScrollView>
-              </View>
-
-              {/* Grade Filter */}
-              <View style={styles.filterGroup}>
-                <Text style={styles.filterGroupLabel}>GRADE</Text>
-                <ScrollView
-                  horizontal
-                  showsHorizontalScrollIndicator={false}
-                  contentContainerStyle={styles.filterChipsRow}
-                >
                   {filterOptions.grades.map((grade) => (
                     <TouchableOpacity
                       key={grade}
-                      style={[
-                        styles.filterChip,
-                        filterGrade === grade && styles.filterChipActive,
-                      ]}
-                      onPress={() =>
-                        setFilterGrade(filterGrade === grade ? null : grade)
-                      }
-                      activeOpacity={0.7}
+                      style={[styles.filterChip, filterGrade === grade && styles.filterChipActive]}
+                      onPress={() => setFilterGrade(filterGrade === grade ? null : grade)}
                     >
-                      <Text
-                        style={[
-                          styles.filterChipText,
-                          filterGrade === grade && styles.filterChipTextActive,
-                        ]}
-                      >
-                        {grade}
-                      </Text>
+                      <Text style={[styles.filterChipText, filterGrade === grade && styles.filterChipTextActive]}>{grade}</Text>
                     </TouchableOpacity>
                   ))}
-                </ScrollView>
-              </View>
-
-              {/* Finish Filter */}
-              <View style={styles.filterGroup}>
-                <Text style={styles.filterGroupLabel}>FINISH</Text>
-                <ScrollView
-                  horizontal
-                  showsHorizontalScrollIndicator={false}
-                  contentContainerStyle={styles.filterChipsRow}
-                >
                   {filterOptions.finishes.map((finish) => (
                     <TouchableOpacity
                       key={finish}
-                      style={[
-                        styles.filterChip,
-                        filterFinish === finish && styles.filterChipActive,
-                      ]}
-                      onPress={() =>
-                        setFilterFinish(filterFinish === finish ? null : finish)
-                      }
-                      activeOpacity={0.7}
+                      style={[styles.filterChip, filterFinish === finish && styles.filterChipActive]}
+                      onPress={() => setFilterFinish(filterFinish === finish ? null : finish)}
                     >
-                      <Text
-                        style={[
-                          styles.filterChipText,
-                          filterFinish === finish && styles.filterChipTextActive,
-                        ]}
-                      >
-                        {finish}
-                      </Text>
+                      <Text style={[styles.filterChipText, filterFinish === finish && styles.filterChipTextActive]}>{finish}</Text>
                     </TouchableOpacity>
                   ))}
-                </ScrollView>
-              </View>
-
-              {/* Reset Button */}
-              {hasActiveFilters && (
-                <TouchableOpacity
-                  style={styles.resetFilterBtn}
-                  onPress={resetFilters}
-                  activeOpacity={0.7}
-                >
-                  <Ionicons name="refresh" size={14} color="#EF4444" />
-                  <Text style={styles.resetFilterText}>Reset All Filters</Text>
-                </TouchableOpacity>
-              )}
-            </View>
-          )}
-        </View>
-
-        {/* Order Groups with Items */}
-        <View style={styles.ordersSection}>
-          {sortedOrderGroups.length === 0 ? (
-            <View style={styles.emptyState}>
-              <Ionicons name="checkmark-circle" size={48} color="#10B981" />
-              <Text style={styles.emptyStateText}>
-                {search ? "No results found" : "All orders completed!"}
-              </Text>
-            </View>
-          ) : (
-            sortedOrderGroups.map((order) => {
-              return (
-                <View key={order.pi_number} style={styles.orderCard}>
-                  {/* Order Header - Compact Horizontal Layout */}
-                  <View style={styles.orderHeader}>
-                    <View style={styles.orderHeaderRow}>
-                      {/* Left: PI Number + Party Name (horizontal) */}
-                      <View style={styles.orderIdentity}>
-                        <View style={styles.piNumberBadge}>
-                          <Text style={styles.piNumberText}>
-                            {order.pi_number}
-                          </Text>
-                        </View>
-                        <Text style={styles.partyNameText} numberOfLines={1}>
-                          {order.party_name.split(" ").slice(0, 3).join(" ")}
-                        </Text>
-                      </View>
-
-                      {/* Center: Totals + Category Progress (Horizontal) */}
-                      <View style={styles.progressCenter}>
-                        {/* Total Count */}
-                        <View style={styles.totalBlock}>
-                          <Text style={styles.totalDone}>
-                            {order.total_produced.toLocaleString()}
-                          </Text>
-                          <Text style={styles.totalSlash}>/</Text>
-                          <Text style={styles.totalQty}>
-                            {order.total_quantity.toLocaleString()}
-                          </Text>
-                        </View>
-
-                        {/* Category Mini Bars with Quantities */}
-                        <View style={styles.categoryBarsRow}>
-                          {/* Bagasse */}
-                          {order.bagasse_quantity > 0 && (
-                            <View style={styles.categoryMiniBlock}>
-                              <Text style={styles.categoryMiniLabel}>
-                                BAGGASE
-                              </Text>
-                              <Text style={styles.categoryMiniQty}>
-                                {order.bagasse_produced}/
-                                {order.bagasse_quantity}
-                              </Text>
-                            </View>
-                          )}
-
-                          {/* Non-Bagasse */}
-                          {order.non_bagasse_quantity > 0 && (
-                            <View style={styles.categoryMiniBlock}>
-                              <Text
-                                style={[
-                                  styles.categoryMiniLabel,
-                                  styles.categoryMiniLabelAlert,
-                                ]}
-                              >
-                                MDF
-                              </Text>
-
-                              <Text
-                                style={[
-                                  styles.categoryMiniQty,
-                                  styles.categoryMiniQtyAlert,
-                                ]}
-                              >
-                                {order.non_bagasse_produced}/
-                                {order.non_bagasse_quantity}
-                              </Text>
-                            </View>
-                          )}
-                        </View>
-                      </View>
-
-                      {/* Right: Action Buttons (Horizontal) */}
-                      <View style={styles.orderRight}>
-                        {/* Add Extra Item Button */}
-                        <TouchableOpacity
-                          style={styles.actionBtnGreen}
-                          onPress={() =>
-                            handleOpenStockProductionModal(order.pi_number)
-                          }
-                          activeOpacity={0.7}
-                        >
-                          <Ionicons name="add" size={14} color="#fff" />
-                          <Text style={styles.actionBtnText}>
-                            Add Extra Item
-                          </Text>
-                        </TouchableOpacity>
-
-                        {/* Paper Planning Button */}
-                        {order.papers_in_planning ? (
-                          <View style={styles.actionBtnDisabled}>
-                            <Ionicons
-                              name="checkmark-circle"
-                              size={12}
-                              color="#94A3B8"
-                            />
-                            <Text style={styles.actionBtnTextDisabled}>
-                              Paper Plan Given
-                            </Text>
-                          </View>
-                        ) : order.total_pending > 0 ? (
-                          <TouchableOpacity
-                            style={styles.actionBtnBlue}
-                            onPress={() => handleSendToPaperPlanning(order)}
-                            activeOpacity={0.7}
-                          >
-                            <Ionicons
-                              name="document-text"
-                              size={12}
-                              color="#fff"
-                            />
-                            <Text style={styles.actionBtnText}>
-                              Give Paper Plan
-                            </Text>
-                          </TouchableOpacity>
-                        ) : null}
-                      </View>
-                    </View>
-                  </View>
-
-                  {/* Items Horizontal Scroll */}
-                  <ScrollView
-                    horizontal
-                    showsHorizontalScrollIndicator={false}
-                    contentContainerStyle={styles.itemsList}
-                  >
-                    {order.sortedItems.map((item) => (
-                      <ItemCard
-                        key={item.id}
-                        item={item}
-                        isLogsExpanded={expandedItemLogs.has(item.id)}
-                        onItemPress={handleItemPress}
-                        onToggleItemLogs={toggleItemLogs}
-                        onEditItemLog={handleEditLog}
-                        onAddFromStock={handleOpenStockModal}
-                      />
-                    ))}
-                  </ScrollView>
+                  {hasActiveFilters && (
+                    <TouchableOpacity style={styles.filterChipReset} onPress={resetFilters}>
+                      <Ionicons name="close-circle" size={12} color="#EF4444" />
+                      <Text style={styles.filterChipResetText}>Reset</Text>
+                    </TouchableOpacity>
+                  )}
                 </View>
-              );
-            })
+              </ScrollView>
+            </View>
           )}
-        </View>
-      </ScrollView>
 
-      {/* Production Modal */}
+          {/* Table header */}
+          <View style={T.tableHeader}>
+            <Text style={[T.thText, T.colHash]}>#</Text>
+            <Text style={[T.thText, T.colCategory]}>Category</Text>
+            <Text style={[T.thText, T.colSize]}>Size</Text>
+            <Text style={[T.thText, T.colThick]}>Thick</Text>
+            <Text style={[T.thText, T.colFinish]}>Fin</Text>
+            <Text style={[T.thText, T.colGrade]}>Grade</Text>
+            <Text style={[T.thText, T.colPapers]}>Papers</Text>
+            <Text style={[T.thText, { width: 80, textAlign: "center" }]}>Stock</Text>
+            <Text style={[T.thText, { marginLeft: "auto", paddingRight: 10 }]}>Qty</Text>
+          </View>
+
+          {/* Items table */}
+          <FlatList
+            data={selectedOrder.sortedItems}
+            keyExtractor={(item) => item.id.toString()}
+            renderItem={({ item, index }) => (
+              <ItemRow
+                item={item}
+                index={index + 1}
+                isExpanded={expandedItems.has(item.id)}
+                onToggleExpand={() => toggleExpandItem(item.id)}
+                onItemPress={handleItemPress}
+                onEditItemLog={handleEditLog}
+                onAddFromStock={handleOpenStockModal}
+                onEditRemark={handleEditRemark}
+              />
+            )}
+            style={styles.itemList}
+            contentContainerStyle={styles.itemListContent}
+            showsVerticalScrollIndicator={false}
+            scrollEventThrottle={16}
+            refreshControl={
+              <RefreshControl refreshing={refreshing} onRefresh={fetchDashboardData} tintColor="#0F172A" />
+            }
+            ListEmptyComponent={
+              <View style={styles.emptyState}>
+                <Ionicons name="checkmark-circle" size={48} color="#10B981" />
+                <Text style={styles.emptyStateText}>All items filtered out</Text>
+              </View>
+            }
+          />
+        </>
+      ) : (
+        <View style={styles.emptyState}>
+          <Ionicons name="albums-outline" size={48} color="#CBD5E1" />
+          <Text style={styles.emptyStateText}>No active orders</Text>
+        </View>
+      )}
+
+      {/* ── Modals ── */}
       <ProductionModal
         visible={productionModalVisible}
         onClose={handleCloseModal}
@@ -2257,8 +2149,6 @@ export default function DashboardScreen() {
         isSubmitting={isSubmitting}
         initialData={editingLog}
       />
-
-      {/* Stock Modal */}
       <ProductionModal
         visible={stockModalVisible}
         onClose={handleCloseStockModal}
@@ -2268,210 +2158,654 @@ export default function DashboardScreen() {
         isSubmitting={isSubmitting}
         isFromStock={true}
       />
-
-      {/* Stock Production Modal (for Stock or Extra Item) */}
       <StockProductionModal
         visible={stockProductionModalVisible}
         onClose={handleCloseStockProductionModal}
         onSave={handleSaveStockProduction}
+        onSaveToStock={handleSaveToGeneralStock}
         isSubmitting={isSubmitting}
         piNumber={stockProductionPiNumber}
       />
 
-      {/* Floating Action Buttons */}
-      <View style={styles.fabContainer}>
-        {/* Stock Production Button */}
-        <TouchableOpacity
-          style={styles.stockBtn}
-          onPress={() => handleOpenStockProductionModal()}
-        >
-          <Ionicons name="cube-outline" size={20} color="#fff" />
-        </TouchableOpacity>
+      {/* ── Remark Edit Modal ── */}
+      <RemarkModal
+        visible={!!remarkEditItem}
+        onClose={() => setRemarkEditItem(null)}
+        onSaved={fetchDashboardData}
+        item={remarkEditItem}
+      />
 
-        {/* Menu Button */}
-        <TouchableOpacity
-          style={styles.menuBtn}
-          onPress={() => router.push("/more")}
-        >
-          <Ionicons name="apps" size={24} color="#fff" />
-        </TouchableOpacity>
+      {/* ── Paper Planning Modal ── */}
+      <PaperPlanningModal
+        visible={!!paperPlanningOrder}
+        onClose={() => {
+          setPaperPlanningOrder(null);
+          fetchDashboardData();
+        }}
+        order={paperPlanningOrder}
+      />
+
+      {/* ── Party Picker Modal (searchable) ── */}
+      <Modal
+        visible={partyPickerVisible}
+        transparent
+        animationType="fade"
+        statusBarTranslucent
+        onRequestClose={() => setPartyPickerVisible(false)}
+      >
+        <View style={styles.partyPickerOverlay}>
+          <TouchableOpacity
+            style={StyleSheet.absoluteFill}
+            activeOpacity={1}
+            onPress={() => setPartyPickerVisible(false)}
+          />
+          <View style={styles.partyPickerBox}>
+            <View style={styles.partyPickerHeader}>
+              <Ionicons name="search" size={16} color="#94A3B8" />
+              <TextInput
+                style={styles.partyPickerInput}
+                placeholder="Search parties..."
+                value={partySearch}
+                onChangeText={setPartySearch}
+                placeholderTextColor="#94A3B8"
+                autoFocus
+              />
+              <TouchableOpacity onPress={() => setPartyPickerVisible(false)}>
+                <Ionicons name="close" size={20} color="#64748B" />
+              </TouchableOpacity>
+            </View>
+            {gfPartyName && (
+              <TouchableOpacity
+                style={styles.partyPickerClear}
+                onPress={() => {
+                  setGfPartyName(null);
+                  setPartyPickerVisible(false);
+                }}
+              >
+                <Ionicons name="close-circle" size={14} color="#EF4444" />
+                <Text style={styles.partyPickerClearText}>Clear "{gfPartyName}"</Text>
+              </TouchableOpacity>
+            )}
+            <FlatList
+              data={gfUniqueValues.partyNames.filter((p) =>
+                p.toLowerCase().includes(partySearch.toLowerCase())
+              )}
+              keyExtractor={(p) => p}
+              keyboardShouldPersistTaps="handled"
+              renderItem={({ item }) => (
+                <TouchableOpacity
+                  style={[
+                    styles.partyPickerRow,
+                    gfPartyName === item && styles.partyPickerRowActive,
+                  ]}
+                  onPress={() => {
+                    setGfPartyName(item);
+                    setPartyPickerVisible(false);
+                  }}
+                >
+                  <Text
+                    style={[
+                      styles.partyPickerRowText,
+                      gfPartyName === item && styles.partyPickerRowTextActive,
+                    ]}
+                    numberOfLines={2}
+                  >
+                    {item}
+                  </Text>
+                  {gfPartyName === item && (
+                    <Ionicons name="checkmark" size={16} color="#3B82F6" />
+                  )}
+                </TouchableOpacity>
+              )}
+              ListEmptyComponent={
+                <Text style={styles.partyPickerEmpty}>No parties match</Text>
+              }
+            />
+          </View>
+        </View>
+      </Modal>
+
+      {/* ── FAB ── */}
+      <TouchableOpacity
+        style={styles.menuBtn}
+        onPress={() => router.push("/more")}
+      >
+        <Ionicons name="apps" size={24} color="#fff" />
+      </TouchableOpacity>
       </View>
     </SafeAreaView>
   );
 }
 
 const styles = StyleSheet.create({
+  safeArea: {
+    flex: 1,
+    backgroundColor: "#0F172A",
+  },
   container: {
     flex: 1,
     backgroundColor: "#F8FAFC",
   },
-  topStatsContainer: {
-    padding: 16,
-    backgroundColor: "#0F172A",
-    borderBottomLeftRadius: 24,
-    borderBottomRightRadius: 24,
-    paddingBottom: 20,
+
+  // Party picker modal
+  partyPickerOverlay: {
+    flex: 1,
+    backgroundColor: "rgba(0,0,0,0.5)",
+    justifyContent: "center",
+    alignItems: "center",
   },
-  mainStats: {
+  partyPickerBox: {
+    width: "85%",
+    maxHeight: "75%",
+    backgroundColor: "#fff",
+    borderRadius: 12,
+    overflow: "hidden",
+  },
+  partyPickerHeader: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    borderBottomWidth: 1,
+    borderBottomColor: "#E2E8F0",
+  },
+  partyPickerInput: {
+    flex: 1,
+    fontSize: 13,
+    fontWeight: "500",
+    color: "#1E293B",
+    padding: 0,
+  },
+  partyPickerClear: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderBottomWidth: 1,
+    borderBottomColor: "#E2E8F0",
+    backgroundColor: "#FEF2F2",
+  },
+  partyPickerClearText: { fontSize: 12, fontWeight: "700", color: "#EF4444" },
+  partyPickerRow: {
     flexDirection: "row",
     alignItems: "center",
     justifyContent: "space-between",
-    gap: 12,
+    paddingHorizontal: 14,
+    paddingVertical: 10,
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: "#E2E8F0",
   },
-  statBox: { flex: 0.8 },
-  statLabel: {
+  partyPickerRowActive: { backgroundColor: "#EFF6FF" },
+  partyPickerRowText: { fontSize: 12, fontWeight: "600", color: "#1E293B", flex: 1 },
+  partyPickerRowTextActive: { color: "#3B82F6", fontWeight: "800" },
+  partyPickerEmpty: {
+    padding: 20,
+    textAlign: "center",
     color: "#94A3B8",
-    fontSize: 8,
-    fontWeight: "800",
-    letterSpacing: 1,
-    marginBottom: 4,
+    fontStyle: "italic",
+    fontSize: 12,
   },
-  headerMetricsRow: {
+
+  // ── Top Bar (adapts: Home title vs PI heading) ──
+  topBar: {
     flexDirection: "row",
     alignItems: "center",
-    marginTop: 4,
+    backgroundColor: "#0F172A",
+    paddingHorizontal: 14,
+    paddingTop: 48,
+    paddingBottom: 10,
+    gap: 10,
   },
-  primaryMetric: { alignItems: "center", marginRight: 8 },
-  statValue: { color: "#FFFFFF", fontSize: 22, fontWeight: "800" },
-  statSubLabel: {
-    color: "#94A3B8",
-    fontSize: 8,
-    fontWeight: "700",
-    marginTop: -2,
-  },
-  metricsDivider: {
-    width: 1,
-    height: 24,
-    backgroundColor: "#1E293B",
-    marginRight: 10,
-  },
-  pendingGroup: { gap: 1 },
-  pendingMetricItem: { flexDirection: "row", alignItems: "center", gap: 4 },
-  pendingMetricValue: {
-    color: "#FACC15",
-    fontSize: 11,
-    fontWeight: "800",
-    minWidth: 28,
-  },
-  pendingMetricLabel: { color: "#94A3B8", fontSize: 7, fontWeight: "600" },
-  shiftSummaryBox: {
-    flex: 1.2,
-    backgroundColor: "rgba(255,255,255,0.03)",
-    borderRadius: 16,
-    padding: 12,
-    borderWidth: 1,
-    borderColor: "rgba(255,255,255,0.08)",
-  },
-  summaryHeader: {
-    borderBottomWidth: 1,
-    borderBottomColor: "rgba(255,255,255,0.05)",
-    paddingBottom: 6,
-    marginBottom: 8,
-  },
-  summaryHighlight: { color: "#6366F1" },
-  shiftToggleBtn: {
-    backgroundColor: "rgba(255,255,255,0.1)",
-    padding: 4,
+  topBarShiftBtn: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    backgroundColor: "rgba(255,255,255,0.08)",
+    paddingHorizontal: 10,
+    paddingVertical: 5,
     borderRadius: 6,
   },
-  infographicContainer: {
-    flexDirection: "row",
-    justifyContent: "space-between",
-    alignItems: "center",
-  },
-  infoCol: { alignItems: "center", paddingHorizontal: 2 },
-  infoLabel: {
-    color: "#64748B",
-    fontSize: 6,
+  topBarShiftText: {
+    fontSize: 9,
     fontWeight: "800",
-    textTransform: "uppercase",
-    marginBottom: 2,
+    color: "#94A3B8",
+    letterSpacing: 0.5,
   },
-  infoValue: { color: "#FFFFFF", fontSize: 13, fontWeight: "800" },
-  totalInfoCol: {
-    alignItems: "center",
-    backgroundColor: "rgba(16, 185, 129, 0.1)",
-    paddingHorizontal: 6,
-    paddingVertical: 4,
-    borderRadius: 8,
-    borderWidth: 1,
-    borderColor: "rgba(16, 185, 129, 0.2)",
+  topBarPILeft: {
+    flexShrink: 1,
   },
-  totalInfoLabel: {
-    color: "#10B981",
-    fontSize: 7,
+  topBarPINumber: {
+    fontSize: 14,
     fontWeight: "900",
-    marginBottom: 1,
+    color: "#fff",
   },
-  totalInfoValue: { color: "#10B981", fontSize: 15, fontWeight: "900" },
-  scrollView: {
+  topBarRevisedBadge: {
+    backgroundColor: "#EF4444",
+    borderRadius: 4,
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+  },
+  topBarRevisedText: {
+    fontSize: 12,
+    fontWeight: "900",
+    color: "#fff",
+    letterSpacing: 0.5,
+  },
+  topBarPIParty: {
+    fontSize: 10,
+    fontWeight: "500",
+    color: "#94A3B8",
+    marginTop: 1,
+  },
+  topBarPIBadges: {
+    flexDirection: "row",
+    alignItems: "baseline",
+    gap: 2,
+  },
+  topBarBadgeDone: {
+    fontSize: 16,
+    fontWeight: "900",
+    color: "#10B981",
+  },
+  topBarBadgeSep: {
+    fontSize: 11,
+    fontWeight: "600",
+    color: "#64748B",
+  },
+  topBarBadgeTotal: {
+    fontSize: 16,
+    fontWeight: "900",
+    color: "#fff",
+  },
+  topBarCenter: {
+    flex: 1,
+    alignItems: "center",
+    gap: 4,
+  },
+  breakdownContent: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 4,
+  },
+  breakdownPill: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 3,
+    backgroundColor: "rgba(255,255,255,0.1)",
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    borderRadius: 6,
+  },
+  breakdownPillDone: {
+    backgroundColor: "rgba(16,185,129,0.2)",
+  },
+  breakdownLabel: {
+    fontSize: 8,
+    fontWeight: "900",
+    color: "#94A3B8",
+    letterSpacing: 0.3,
+  },
+  breakdownValue: {
+    fontSize: 8,
+    fontWeight: "800",
+    color: "#E2E8F0",
+  },
+  topBarPIActions: {
+    flexDirection: "row",
+    gap: 6,
+  },
+  topBarBtn: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 5,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 8,
+    backgroundColor: "rgba(255,255,255,0.08)",
+  },
+  topBarBtnUrgentActive: {
+    backgroundColor: "rgba(239,68,68,0.15)",
+  },
+  topBarBtnSearchActive: {
+    backgroundColor: "rgba(59,130,246,0.15)",
+  },
+  topBarBtnReadyActive: {
+    backgroundColor: "rgba(16,185,129,0.2)",
+  },
+  topBarBtnLabel: {
+    fontSize: 10,
+    fontWeight: "700",
+    color: "#94A3B8",
+  },
+
+  // ── Tab Bar ──
+  tabBarContainer: {
+    backgroundColor: "#fff",
+    borderBottomWidth: 1,
+    borderBottomColor: "#E2E8F0",
+  },
+  tabBarScroll: {
+    paddingHorizontal: 10,
+    paddingVertical: 8,
+    gap: 6,
+    alignItems: "center",
+  },
+  tabHome: {
+    width: 36,
+    height: 36,
+    borderRadius: 10,
+    backgroundColor: "#F1F5F9",
+    borderWidth: 1.5,
+    borderColor: "#E2E8F0",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  tabHomeActive: {
+    backgroundColor: "#0F172A",
+    borderColor: "#0F172A",
+  },
+  tab: {
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    borderRadius: 10,
+    backgroundColor: "#F1F5F9",
+    borderWidth: 1.5,
+    borderColor: "#E2E8F0",
+    minWidth: 90,
+    maxWidth: 140,
+    overflow: "visible",
+  },
+  tabActive: {
+    backgroundColor: "#0F172A",
+    borderColor: "#0F172A",
+  },
+  tabCompleted: {
+    borderColor: "#BBF7D0",
+  },
+  tabUrgent: {
+    borderColor: "#FECACA",
+  },
+  urgentBadge: {
+    position: "absolute",
+    top: -2,
+    right: -2,
+    width: 14,
+    height: 14,
+    borderRadius: 7,
+    backgroundColor: "#EF4444",
+    alignItems: "center",
+    justifyContent: "center",
+    zIndex: 1,
+  },
+  urgentBadgeText: {
+    fontSize: 8,
+    fontWeight: "900",
+    color: "#fff",
+  },
+  revisedBadge: {
+    position: "absolute",
+    top: -6,
+    left: 4,
+    backgroundColor: "#F97316",
+    borderRadius: 3,
+    paddingHorizontal: 4,
+    paddingVertical: 0,
+    zIndex: 1,
+  },
+  revisedBadgeText: {
+    fontSize: 6,
+    fontWeight: "900",
+    color: "#fff",
+    letterSpacing: 0.3,
+  },
+  tabTop: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 3,
+  },
+  tabPI: {
+    fontSize: 10,
+    fontWeight: "900",
+    color: "#0F172A",
+    letterSpacing: 0.3,
+  },
+  tabPIActive: {
+    color: "#fff",
+  },
+  tabParty: {
+    fontSize: 8,
+    fontWeight: "600",
+    color: "#64748B",
+    marginTop: 1,
+  },
+  tabPartyActive: {
+    color: "#94A3B8",
+  },
+  tabProgressBar: {
+    height: 2,
+    backgroundColor: "#E2E8F0",
+    borderRadius: 1,
+    overflow: "hidden",
+    marginTop: 4,
+  },
+  tabProgressFill: {
+    height: "100%",
+    borderRadius: 1,
+  },
+  tabStock: {
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: 10,
+    backgroundColor: "#F5F3FF",
+    borderWidth: 1.5,
+    borderColor: "#DDD6FE",
+    alignItems: "center",
+    justifyContent: "center",
+    gap: 2,
+  },
+  tabStockText: {
+    fontSize: 7,
+    fontWeight: "800",
+    color: "#8B5CF6",
+  },
+
+  // ── Home View ──
+  homeView: {
     flex: 1,
   },
-  searchSection: {
-    padding: 12,
+  homeContent: {
+    padding: 14,
+    gap: 12,
+    paddingBottom: 100,
   },
-  sectionHeader: {
+  shiftCard: {
+    backgroundColor: "#0F172A",
+    borderRadius: 14,
+    padding: 14,
+  },
+  pressStatsRow: {
     flexDirection: "row",
-    justifyContent: "space-between",
+    gap: 8,
+  },
+  pressStatCard: {
+    flex: 1,
     alignItems: "center",
-    marginBottom: 12,
+    backgroundColor: "rgba(255,255,255,0.06)",
+    paddingVertical: 8,
+    borderRadius: 8,
+    borderWidth: 1,
   },
-  sectionLabel: {
-    fontSize: 11,
-    fontWeight: "800",
-    color: "#64748B",
-    letterSpacing: 1,
+  pressStatLabel: {
+    fontSize: 9,
+    fontWeight: "900",
   },
-  sectionSubtext: {
-    fontSize: 10,
-    color: "#94A3B8",
-    fontWeight: "500",
+  pressStatValue: {
+    color: "#fff",
+    fontSize: 18,
+    fontWeight: "900",
     marginTop: 2,
   },
-  row: {
-    flexDirection: "row",
+  pressStatTotal: {
+    flex: 1,
     alignItems: "center",
-  },
-  countBadge: {
-    backgroundColor: "#F1F5F9",
-    paddingHorizontal: 8,
-    paddingVertical: 4,
+    backgroundColor: "rgba(16, 185, 129, 0.12)",
+    paddingVertical: 8,
     borderRadius: 8,
-    marginLeft: 8,
   },
-  countBadgeText: {
-    fontSize: 10,
+  pressStatTotalLabel: {
+    color: "#10B981",
+    fontSize: 9,
+    fontWeight: "900",
+  },
+  pressStatTotalValue: {
+    color: "#10B981",
+    fontSize: 18,
+    fontWeight: "900",
+    marginTop: 2,
+  },
+  summaryCard: {
+    backgroundColor: "#fff",
+    borderRadius: 12,
+    padding: 14,
+    borderWidth: 1,
+    borderColor: "#E2E8F0",
+  },
+  summaryTitle: {
+    fontSize: 12,
     fontWeight: "800",
     color: "#64748B",
+    letterSpacing: 0.3,
+    marginBottom: 10,
+  },
+  summaryGrid: {
+    flexDirection: "row",
+    gap: 8,
+  },
+  summaryItem: {
+    flex: 1,
+    alignItems: "center",
+    gap: 2,
+  },
+  summaryValue: {
+    fontSize: 18,
+    fontWeight: "900",
+    color: "#0F172A",
+  },
+  summaryLabel: {
+    fontSize: 9,
+    fontWeight: "700",
+    color: "#94A3B8",
+    textTransform: "uppercase",
+  },
+  orderSearchBar: {
+    flexDirection: "row",
+    alignItems: "center",
+    backgroundColor: "#fff",
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: 10,
+    borderWidth: 1,
+    borderColor: "#E2E8F0",
+    marginBottom: 10,
+    gap: 8,
+  },
+  orderSearchInput: {
+    flex: 1,
+    fontSize: 13,
+    fontWeight: "500",
+    color: "#1E293B",
+    padding: 0,
+  },
+  orderCard: {
+    backgroundColor: "#fff",
+    borderRadius: 10,
+    padding: 12,
+    borderWidth: 1,
+    borderColor: "#E2E8F0",
+    gap: 8,
+  },
+  orderCardTop: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 8,
+  },
+  orderCardPI: {
+    fontSize: 13,
+    fontWeight: "900",
+    color: "#0F172A",
+  },
+  orderCardParty: {
+    fontSize: 11,
+    fontWeight: "500",
+    color: "#64748B",
+    marginTop: 1,
+  },
+  orderCardItems: {
+    fontSize: 10,
+    fontWeight: "700",
+    color: "#94A3B8",
+  },
+  orderCardProgressBar: {
+    height: 4,
+    backgroundColor: "#E2E8F0",
+    borderRadius: 2,
+    overflow: "hidden",
+  },
+  orderCardProgressFill: {
+    height: "100%",
+    borderRadius: 2,
+    backgroundColor: "#3B82F6",
+  },
+  orderCardBottom: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+  },
+  orderCardStat: {
+    fontSize: 12,
+    fontWeight: "800",
+    color: "#334155",
+  },
+
+  // ── Search & Filter ──
+  searchSection: {
+    paddingHorizontal: 12,
+    paddingVertical: 6,
+    backgroundColor: "#fff",
+    borderBottomWidth: 1,
+    borderBottomColor: "#F1F5F9",
+  },
+  searchFilterRow: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
   },
   searchBox: {
+    flex: 1,
     flexDirection: "row",
     alignItems: "center",
     backgroundColor: "#F8FAFC",
-    paddingHorizontal: 12,
-    height: 36,
-    borderRadius: 10,
-    width: 150,
+    paddingHorizontal: 10,
+    height: 32,
+    borderRadius: 8,
     borderWidth: 1,
     borderColor: "#E2E8F0",
   },
   searchInput: {
     flex: 1,
-    marginLeft: 8,
-    fontSize: 13,
+    marginLeft: 6,
+    fontSize: 12,
     color: "#1E293B",
     fontWeight: "500",
     padding: 0,
   },
-  searchFilterRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 8,
-  },
   filterBtn: {
-    width: 36,
-    height: 36,
-    borderRadius: 10,
+    width: 32,
+    height: 32,
+    borderRadius: 8,
     backgroundColor: "#F8FAFC",
     borderWidth: 1,
     borderColor: "#E2E8F0",
@@ -2482,48 +2816,15 @@ const styles = StyleSheet.create({
     backgroundColor: "#3B82F6",
     borderColor: "#3B82F6",
   },
-  filterBadge: {
-    position: "absolute",
-    top: -4,
-    right: -4,
-    backgroundColor: "#EF4444",
-    width: 16,
-    height: 16,
-    borderRadius: 8,
-    justifyContent: "center",
-    alignItems: "center",
-  },
-  filterBadgeText: {
-    color: "#fff",
-    fontSize: 9,
-    fontWeight: "900",
-  },
-  filterDropdown: {
-    backgroundColor: "#fff",
-    borderRadius: 12,
-    padding: 12,
-    marginTop: 12,
-    borderWidth: 1,
-    borderColor: "#E2E8F0",
-    gap: 12,
-  },
-  filterGroup: {
-    gap: 6,
-  },
-  filterGroupLabel: {
-    fontSize: 9,
-    fontWeight: "800",
-    color: "#64748B",
-    letterSpacing: 0.5,
-  },
   filterChipsRow: {
     flexDirection: "row",
-    gap: 6,
+    gap: 5,
+    paddingRight: 12,
   },
   filterChip: {
-    paddingHorizontal: 12,
-    paddingVertical: 6,
-    borderRadius: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 4,
+    borderRadius: 6,
     backgroundColor: "#F1F5F9",
     borderWidth: 1,
     borderColor: "#E2E8F0",
@@ -2533,338 +2834,299 @@ const styles = StyleSheet.create({
     borderColor: "#3B82F6",
   },
   filterChipText: {
-    fontSize: 11,
+    fontSize: 10,
     fontWeight: "700",
     color: "#64748B",
   },
   filterChipTextActive: {
     color: "#fff",
   },
-  resetFilterBtn: {
+  filterChipReset: {
     flexDirection: "row",
     alignItems: "center",
-    justifyContent: "center",
-    gap: 6,
-    paddingVertical: 10,
-    borderRadius: 8,
+    gap: 3,
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: 6,
     backgroundColor: "#FEF2F2",
-    borderWidth: 1,
-    borderColor: "#FECACA",
   },
-  resetFilterText: {
-    fontSize: 12,
+  filterChipResetText: {
+    fontSize: 10,
     fontWeight: "700",
     color: "#EF4444",
   },
-  ordersSection: {
-    padding: 12,
-    paddingTop: 0,
-    paddingBottom: 100,
+
+  // ── Item List ──
+  itemList: {
+    flex: 1,
   },
+  itemListContent: {
+    paddingBottom: 80,
+  },
+
+  // ── Empty State ──
   emptyState: {
+    flex: 1,
     padding: 40,
     alignItems: "center",
-    backgroundColor: "#fff",
-    borderRadius: 20,
-    borderWidth: 2,
-    borderColor: "#E2E8F0",
-    borderStyle: "dashed",
+    justifyContent: "center",
   },
   emptyStateText: {
     marginTop: 12,
     fontSize: 14,
     fontWeight: "600",
-    color: "#64748B",
+    color: "#94A3B8",
   },
-  orderCard: {
+
+  // ── Stock View ──
+  stockLogRow: {
+    flexDirection: "row",
+    alignItems: "center",
     backgroundColor: "#fff",
-    borderRadius: 14,
-    padding: 0,
-    marginBottom: 12,
-    borderWidth: 1,
-    borderColor: "#E2E8F0",
-  },
-  // Order Header with Category Progress
-  orderHeader: {
-    paddingVertical: 10,
     paddingHorizontal: 12,
-    borderBottomWidth: 1,
+    paddingVertical: 10,
+    borderBottomWidth: StyleSheet.hairlineWidth,
     borderBottomColor: "#E2E8F0",
-  },
-  orderHeaderRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 12,
-  },
-  orderIdentity: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 6,
-  },
-  piNumberBadge: {
-    backgroundColor: "#0F172A",
-    paddingHorizontal: 8,
-    paddingVertical: 3,
-    borderRadius: 5,
-    alignSelf: "flex-start",
-  },
-  piNumberText: {
-    color: "#FFFFFF",
-    fontSize: 11,
-    fontWeight: "900",
-    letterSpacing: 0.3,
-  },
-  partyNameText: {
-    fontSize: 10,
-    fontWeight: "600",
-    color: "#64748B",
-  },
-  // Center: Category Progress (horizontal layout)
-  progressCenter: {
-    flex: 1,
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 12,
-  },
-  totalProgressRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 4,
-  },
-  totalProgressLabel: {
-    fontSize: 8,
-    fontWeight: "900",
-    color: "#64748B",
-    width: 32,
-  },
-  totalProgressDone: {
-    fontSize: 13,
-    fontWeight: "900",
-    color: "#10B981",
-  },
-  totalProgressSlash: {
-    fontSize: 10,
-    fontWeight: "700",
-    color: "#94A3B8",
-  },
-  totalProgressQty: {
-    fontSize: 11,
-    fontWeight: "700",
-    color: "#64748B",
-  },
-  categoryProgressRow: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 4,
-  },
-  categoryLabel: {
-    fontSize: 7,
-    fontWeight: "900",
-    color: "#22C55E",
-    width: 32,
-  },
-  categoryLabelAlert: {
-    color: "#F97316",
-  },
-  categoryProgressBar: {
-    flex: 1,
-    height: 6,
-    backgroundColor: "#DCFCE7",
-    borderRadius: 3,
-    overflow: "hidden",
-  },
-  categoryProgressBarAlert: {
-    backgroundColor: "#FFEDD5",
-  },
-  categoryProgressFill: {
-    height: "100%",
-    borderRadius: 3,
-  },
-  categoryCount: {
-    fontSize: 9,
-    fontWeight: "700",
-    color: "#22C55E",
-    minWidth: 40,
-    textAlign: "right",
-  },
-  categoryCountAlert: {
-    color: "#F97316",
-  },
-  orderRight: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 6,
-  },
-  // Horizontal total block
-  totalBlock: {
-    flexDirection: "row",
-    alignItems: "baseline",
-  },
-  totalDone: {
-    fontSize: 14,
-    fontWeight: "900",
-    color: "#10B981",
-  },
-  totalSlash: {
-    fontSize: 11,
-    fontWeight: "700",
-    color: "#94A3B8",
-    marginHorizontal: 2,
-  },
-  totalQty: {
-    fontSize: 12,
-    fontWeight: "700",
-    color: "#64748B",
-  },
-  // Category mini bars (horizontal row)
-  categoryBarsRow: {
-    flexDirection: "row",
-    alignItems: "center",
     gap: 8,
   },
-  categoryMiniBlock: {
-    flexDirection: "row",
+  stockLogPressBadge: {
+    width: 28,
+    height: 28,
+    borderRadius: 6,
     alignItems: "center",
-    gap: 4,
+    justifyContent: "center",
   },
-  categoryMiniLabel: {
-    fontSize: 7,
+  stockLogPressText: {
+    fontSize: 10,
     fontWeight: "900",
-    color: "#22C55E",
+    color: "#fff",
   },
-  categoryMiniLabelAlert: {
-    color: "#F97316",
+  stockLogLeft: {
+    flex: 1,
+    gap: 2,
   },
-  categoryMiniBar: {
-    width: 40,
-    height: 5,
-    backgroundColor: "#DCFCE7",
-    borderRadius: 3,
-    overflow: "hidden",
+  stockLogPaper: {
+    fontSize: 12,
+    fontWeight: "800",
+    color: "#0F172A",
   },
-  categoryMiniBarAlert: {
-    backgroundColor: "#FFEDD5",
+  stockLogSpec: {
+    fontSize: 10,
+    fontWeight: "600",
+    color: "#64748B",
   },
-  categoryMiniFill: {
-    height: "100%",
-    borderRadius: 3,
-  },
-  categoryMiniQty: {
+  stockLogMeta: {
     fontSize: 9,
+    fontWeight: "500",
+    color: "#94A3B8",
+  },
+  stockLogQty: {
+    backgroundColor: "#0F172A",
+    borderRadius: 8,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    alignItems: "center",
+    minWidth: 55,
+  },
+  stockLogQtyBGrade: {
+    backgroundColor: "#F59E0B",
+  },
+  stockLogQtyLabel: {
+    fontSize: 7,
     fontWeight: "700",
-    color: "#22C55E",
+    color: "#94A3B8",
+    textTransform: "uppercase",
   },
-  categoryMiniQtyAlert: {
-    color: "#F97316",
+  stockLogQtyValue: {
+    fontSize: 18,
+    fontWeight: "900",
+    color: "#fff",
   },
-  // Action buttons
-  actionBtnGreen: {
+  stockSearchBar: {
     flexDirection: "row",
     alignItems: "center",
-    gap: 4,
-    backgroundColor: "#10B981",
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-    borderRadius: 8,
-  },
-  actionBtnBlue: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 4,
-    backgroundColor: "#3B82F6",
-    paddingHorizontal: 10,
-    paddingVertical: 6,
-    borderRadius: 8,
-  },
-  actionBtnDisabled: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 4,
     backgroundColor: "#F1F5F9",
-    paddingHorizontal: 10,
+    margin: 10,
+    paddingHorizontal: 12,
+    paddingVertical: 8,
+    borderRadius: 10,
+    gap: 8,
+  },
+  stockSearchInput: {
+    flex: 1,
+    fontSize: 13,
+    fontWeight: "500",
+    color: "#1E293B",
+    padding: 0,
+  },
+  stockEmptyBtn: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
+    backgroundColor: "#10B981",
+    paddingHorizontal: 16,
+    paddingVertical: 10,
+    borderRadius: 10,
+    marginTop: 16,
+  },
+  stockEmptyBtnText: {
+    fontSize: 13,
+    fontWeight: "800",
+    color: "#fff",
+  },
+  topBarBtnAddStock: {
+    backgroundColor: "#10B981",
+  },
+  topBarBtnAddStockLabel: {
+    fontSize: 11,
+    fontWeight: "800",
+    color: "#fff",
+  },
+
+  // ── Filter View ──
+  gfChipBar: {
+    backgroundColor: "#fff",
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: "#E2E8F0",
+    maxHeight: 44,
+  },
+  gfChipBarContent: {
+    paddingHorizontal: 8,
+    paddingVertical: 8,
+    gap: 6,
+    flexDirection: "row",
+    alignItems: "center",
+  },
+  gfChip: {
+    paddingHorizontal: 12,
     paddingVertical: 6,
-    borderRadius: 8,
+    borderRadius: 16,
+    backgroundColor: "#F1F5F9",
     borderWidth: 1,
     borderColor: "#E2E8F0",
   },
-  actionBtnText: {
+  gfChipActive: {
+    backgroundColor: "#1E293B",
+    borderColor: "#1E293B",
+  },
+  gfChipText: {
+    fontSize: 11,
+    fontWeight: "600",
+    color: "#475569",
+  },
+  gfChipTextActive: {
+    color: "#fff",
+    fontWeight: "800",
+  },
+  gfChipClear: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 3,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 16,
+    backgroundColor: "#FEF2F2",
+    borderWidth: 1,
+    borderColor: "#FECACA",
+  },
+  gfChipClearText: {
     fontSize: 11,
     fontWeight: "700",
-    color: "#fff",
+    color: "#EF4444",
   },
-  actionBtnTextDisabled: {
-    fontSize: 10,
-    fontWeight: "600",
-    color: "#94A3B8",
-  },
-  pendingBreakdown: {
+  filterResultBar: {
     flexDirection: "row",
-    gap: 6,
-  },
-  breakdownItem: {
-    flexDirection: "row",
+    justifyContent: "space-between",
     alignItems: "center",
-    gap: 3,
-  },
-  breakdownDot: {
-    width: 6,
-    height: 6,
-    borderRadius: 3,
-  },
-  breakdownText: {
-    fontSize: 9,
-    fontWeight: "700",
-    color: "#64748B",
-  },
-  metaInfo: {
-    flexDirection: "row",
-    gap: 4,
-  },
-  metaChip: {
-    flexDirection: "row",
-    alignItems: "center",
-    gap: 3,
-    backgroundColor: "#F8FAFC",
-    paddingHorizontal: 5,
-    paddingVertical: 2,
-    borderRadius: 4,
-  },
-  metaChipText: {
-    fontSize: 9,
-    fontWeight: "700",
-    color: "#64748B",
-  },
-  itemsList: {
-    paddingVertical: 12,
     paddingHorizontal: 12,
+    paddingVertical: 4,
+    backgroundColor: "#F8FAFC",
+    borderBottomWidth: StyleSheet.hairlineWidth,
+    borderBottomColor: "#E2E8F0",
+  },
+  filterResultText: {
+    fontSize: 10,
+    fontWeight: "700",
+    color: "#64748B",
+  },
+
+  // ── FAB ──
+  remarkModalOverlay: {
+    flex: 1,
+    justifyContent: "center",
+    alignItems: "center",
+    padding: 24,
+  },
+  remarkModalBackdrop: {
+    ...StyleSheet.absoluteFillObject,
+    backgroundColor: "rgba(15,23,42,0.6)",
+  },
+  remarkModalBox: {
+    width: "100%",
+    maxWidth: 400,
+    backgroundColor: "#fff",
+    borderRadius: 16,
+    padding: 20,
+    gap: 14,
+    elevation: 10,
+    shadowColor: "#000",
+    shadowOffset: { width: 0, height: 4 },
+    shadowOpacity: 0.2,
+    shadowRadius: 12,
+  },
+  remarkModalTitle: {
+    fontSize: 12,
+    fontWeight: "800",
+    color: "#64748B",
+    letterSpacing: 0.3,
+  },
+  remarkModalInput: {
+    backgroundColor: "#F8FAFC",
+    borderWidth: 1.5,
+    borderColor: "#E2E8F0",
+    borderRadius: 10,
+    padding: 12,
+    fontSize: 14,
+    fontWeight: "500",
+    color: "#0F172A",
+    minHeight: 60,
+    textAlignVertical: "top",
+  },
+  remarkModalActions: {
+    flexDirection: "row",
+    justifyContent: "flex-end",
     gap: 10,
   },
-  fabContainer: {
+  remarkModalCancel: {
+    paddingVertical: 8,
+    paddingHorizontal: 16,
+    borderRadius: 8,
+    backgroundColor: "#F1F5F9",
+  },
+  remarkModalCancelText: {
+    fontSize: 13,
+    fontWeight: "800",
+    color: "#64748B",
+  },
+  remarkModalSave: {
+    paddingVertical: 8,
+    paddingHorizontal: 20,
+    borderRadius: 8,
+    backgroundColor: "#0F172A",
+  },
+  remarkModalSaveText: {
+    fontSize: 13,
+    fontWeight: "800",
+    color: "#fff",
+  },
+  menuBtn: {
     position: "absolute",
     bottom: 20,
     right: 20,
-    flexDirection: "row",
-    gap: 10,
-    alignItems: "center",
-  },
-  stockBtn: {
-    width: 44,
-    height: 44,
-    backgroundColor: "#8B5CF6",
-    borderRadius: 22,
-    justifyContent: "center",
-    alignItems: "center",
-    elevation: 6,
-    shadowColor: "#000",
-    shadowOffset: { width: 0, height: 3 },
-    shadowOpacity: 0.25,
-    shadowRadius: 6,
-  },
-  menuBtn: {
-    width: 56,
-    height: 56,
+    width: 48,
+    height: 48,
     backgroundColor: "#0F172A",
-    borderRadius: 28,
+    borderRadius: 24,
     justifyContent: "center",
     alignItems: "center",
     elevation: 8,
@@ -2873,6 +3135,8 @@ const styles = StyleSheet.create({
     shadowOpacity: 0.3,
     shadowRadius: 8,
   },
+
+  // ── Loading ──
   centered: {
     flex: 1,
     justifyContent: "center",
